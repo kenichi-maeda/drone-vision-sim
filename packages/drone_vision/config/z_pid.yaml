@@ -1,0 +1,13 @@
+# Altitude PID gains (same format as the Duckietown altitude LX)
+
+# Virtual Duckiedrone (Sim), tuned in the LX
+K: 0.70
+Kp: 0.10
+Ki: 0.00
+Kd: 0.22
+
+# # Physical Duckiedrone (not tuned yet)
+# K: 0.00
+# Kp: 0.00
+# Ki: 0.00
+# Kd: 0.00
