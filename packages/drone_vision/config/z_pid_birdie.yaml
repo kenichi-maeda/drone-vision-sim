@@ -1,0 +1,7 @@
+# Altitude PID gains for the real drone birdie (same format as the Duckietown altitude LX)
+# Starting guesses, not tuned. K is the hover thrust: flights hovered at about
+# 0.44-0.50 depending on the battery. Thrust is limited to 0.34-0.50 in flight.py.
+K: 0.45
+Kp: 0.10
+Ki: 0.00
+Kd: 0.10

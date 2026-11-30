@@ -1,4 +1,4 @@
-"""PID controller used by every flight loop (same as the Duckietown altitude LX)."""
+"""LX PID (same as the Duckietown altitude LX) and the velocity hold built from it."""
 
 from pathlib import Path
 
@@ -42,3 +42,36 @@ class PID:
         self.err = 0.0
         self.e_int = 0.0
         self.e_der = 0.0
+
+
+MAX_TILT_RAD = 0.10  # about 6 degrees
+
+
+class VelocityHold:
+    """Two LX PIDs: forward velocity -> pitch, sideways velocity -> roll."""
+
+    def __init__(self, kp, ki=0.0, kd=0.0, max_tilt=MAX_TILT_RAD):
+        self.forward = PID(kp, ki, kd, 0.0, out_min=-max_tilt, out_max=max_tilt)
+        self.left = PID(kp, ki, kd, 0.0, out_min=-max_tilt, out_max=max_tilt)
+
+    @classmethod
+    def from_yaml(cls, path, max_tilt=MAX_TILT_RAD):
+        """Load gains from an LX-style file with keys Kp, Ki, Kd (K is ignored)."""
+        g = yaml.safe_load(Path(path).read_text())
+        return cls(g["Kp"], g["Ki"], g["Kd"], max_tilt)
+
+    def step(self, vx, vy, dt, valid=True):
+        """(roll, pitch) in rad for velocity (vx forward, vy left) in m/s.
+
+        Without a valid velocity it levels out and forgets its history.
+        """
+        if not valid:
+            self.reset()
+            return 0.0, 0.0
+        pitch = self.forward.step(-vx, dt)  # nose down speeds up forward
+        roll = -self.left.step(-vy, dt)   # right side down speeds up to the right
+        return roll, pitch
+
+    def reset(self):
+        self.forward.reset()
+        self.left.reset()

@@ -1,8 +1,7 @@
 from pathlib import Path
 
 import pytest
-
-from drone_vision.velocity_hold.pid import PID
+from drone_vision.velocity_hold.control import PID, VelocityHold
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 
@@ -52,3 +51,40 @@ def test_reset_clears_history():
 def test_from_yaml_reads_lx_format():
     pid = PID.from_yaml(CONFIG / "z_pid.yaml")
     assert (pid._k, pid._p, pid._i, pid._d) == (0.70, 0.10, 0.0, 0.22)
+
+
+@pytest.fixture
+def hold():
+    return VelocityHold(kp=0.2)
+
+
+def test_level_when_still(hold):
+    assert hold.step(0.0, 0.0, 0.05) == (0.0, 0.0)
+
+
+def test_drifting_forward_pitches_back(hold):
+    roll, pitch = hold.step(0.3, 0.0, 0.05)
+    assert pitch < 0.0 and roll == 0.0
+
+
+def test_drifting_left_rolls_right(hold):
+    # Positive roll (right side down) pushes the drone right, against the left drift
+    roll, pitch = hold.step(0.0, 0.3, 0.05)
+    assert roll > 0.0 and pitch == 0.0
+
+
+def test_tilt_is_limited():
+    hold = VelocityHold(kp=10.0, max_tilt=0.1)
+    roll, pitch = hold.step(5.0, -5.0, 0.05)
+    assert pitch == pytest.approx(-0.1) and roll == pytest.approx(-0.1)
+
+
+def test_invalid_velocity_levels_out(hold):
+    hold.step(0.3, 0.3, 0.05)
+    assert hold.step(9.0, 9.0, 0.05, valid=False) == (0.0, 0.0)
+    assert hold.forward.e_int == 0.0
+
+
+def test_from_yaml():
+    hold = VelocityHold.from_yaml(CONFIG / "velocity_pid.yaml")
+    assert hold.forward._p == pytest.approx(0.15)

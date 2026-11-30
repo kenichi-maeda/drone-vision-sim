@@ -1,0 +1,6 @@
+# Velocity-hold PID gains (same format as the Duckietown altitude LX; K is unused)
+# Output is tilt in rad per m/s of velocity error. Starting guesses, not tuned yet.
+K: 0.0
+Kp: 0.15
+Ki: 0.00
+Kd: 0.00
