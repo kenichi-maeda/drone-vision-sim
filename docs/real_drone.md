@@ -16,10 +16,11 @@ from Mission Control. The motors spin as soon as the vehicle is armed.
 
 `scripts/real_camera.py` is an earlier laptop viewer for the same camera. It
 only reads pictures. Leave it stopped while a flight page is open. The page
-that actually publishes the duck lock is a separate program,
-`~/classes/cs1951r/yolo-dashboard/server.py`, on port 8091. It is not in this
-repository. The wire format it uses is documented below so the flight script
-can be read on its own.
+that actually publishes the duck lock is
+[`yolo-dashboard/server.py`](../yolo-dashboard/server.py), on port 8091.
+The laptop runs that same file from `~/classes/cs1951r/yolo-dashboard/`.
+The model weight stays beside the running copy and is not in this repository.
+The wire format is documented below so the flight script can be read on its own.
 
 ## Aircraft
 
