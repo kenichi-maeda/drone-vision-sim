@@ -134,12 +134,17 @@ A positive error yaws the other way, so a duck on the right turns the nose right
 
 The live page is `http://127.0.0.1:8091/`. Frames come through an SSH tunnel
 to the Pi rosbridge, `ws://127.0.0.1:9001`, topic
-`/birdie/camera_node/image/compressed`. The bridge is asked for about 8 frames
-a second. A frame older than about 400 ms is discarded without closing the
-subscription. Closing that subscription has stopped `driver-camera`. Shown
-frames are about 150 to 200 ms old. Do not run the extra viewers on ports
-8092 and 8093 at the same time. Another rosbridge subscriber drops the flight
-page to a few frames a second.
+`/birdie/camera_node/image/compressed`. The page subscribes with
+`"compression": "cbor-raw"`, so rosbridge hands over the serialized ROS
+message as binary and the page unpacks the JPEG itself. That shows 25 to 30
+frames a second, 50 to 130 ms old. The JSON form held it to about 12 frames a
+second, 370 ms late: for every frame rosbridge first built a text dump of the
+whole 36 KB image (`CompressedImage.__repr__` under
+`msg_instance_type_repr`), so it could not keep up with the camera and its
+10-message queue stayed full. `CAMERA_ENCODING=json` brings the old path
+back. A frame older than about 400 ms is discarded without closing the
+subscription. Do not run the extra viewers on ports 8092 and 8093 at the
+same time.
 
 The detector is YOLOE (`yoloe-11s-seg.pt`) prompted for `rubber duck` and
 `doll`. Stock COCO YOLO called the doll a teddy bear and missed the duck or
@@ -349,9 +354,18 @@ by itself, so the driver alone leaves the ROS image topic empty. The picture
 is back about 30 seconds after a freeze. Why the driver freezes is not known.
 
 The 8091 page marks a picture older than 2 seconds "CAMERA STOPPED", adds
-"NO CAMERA" to the flight line, and drops READY. It asks rosbridge for a
-frame every 33 ms (`CAMERA_THROTTLE_MS`) and shows about 22 frames a second
-over the lab Wi-Fi.
+"NO CAMERA" to the flight line, and drops READY.
+
+Before each recovery the guard saves `~/birdie-guard/stall-HHMMSS.txt`: what
+every thread of the driver was waiting on (kernel stacks, and Python stacks
+when py-spy is at `/tmp/pyspy/bin/py-spy`), the receiver interrupt rate, and
+the last driver and kernel log lines.
+
+Two of the three unprompted freezes on 2026-12-03 (16:12 and 16:29 UTC) came
+within seconds of the drone being picked up or set down: the IMU shows 1.4
+to 3.3 rad/s and jolts of 5 to 14 m/s2 just before each. The third (15:45)
+came with the drone still. It did not freeze while it sat untouched. After
+moving the drone, wait for READY on the page before arming.
 
 A frontend timeout with `Detected resolution: 0x0` in
 `v4l2-ctl -d /dev/video0 --log-status` is a different fault. The sensor is not
@@ -362,7 +376,14 @@ sending pixels, and the simulator key has nothing to do with it. Do not unload
 
 - `scripts/birdie_guard.sh` keeps the real camera and height publishing. See
   "Sensors that go quiet".
-- `scripts/birdie_flight.py` is the physical flight script.
+- `scripts/record_metrics.py` is the read-only recorder. It runs inside
+  `ros2-mavros` and writes what the flight controller reports (accepted
+  thrust, motor outputs, pack, mode, PX4 text) to
+  `/tmp/birdie-metrics/flight.jsonl`. Start it with
+  `python3 -u /tmp/record_metrics.py` after `docker cp`.
+- `scripts/birdie_flight.py` is the earlier physical flight script. The
+  duck mission is `drone_vision.velocity_hold.flight birdie fly`; see
+  `docs/velocity_hold.md`. Run one or the other, never both.
 - `scripts/real_camera.py` is the earlier read-only camera page on port 8093.
   Its bridge address is a DHCP address from one session. Leave the process
   stopped during a flight.

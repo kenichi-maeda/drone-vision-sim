@@ -31,6 +31,34 @@ frames_seen() {
 # V4L2 capture with the driver stopped got frames at once, and the driver
 # streamed after it. So: stop the driver, run that capture until the receiver
 # counts frames, start the driver, then restart the ROS camera bridge.
+# Why the driver freezes is not known yet. Save what each of its threads was
+# doing before it is stopped: user stacks (py-spy, when it is installed),
+# kernel stacks, the receiver interrupt rate, and the last log and kernel lines.
+save_stall() {
+    out="$HOME/birdie-guard/stall-$(date +%H%M%S).txt"
+    {
+        date -Is; uptime
+        a=$(frames_seen); sleep 1; b=$(frames_seen)
+        echo "receiver interrupts in 1 s: $((b - a))"
+        echo "== threads: name, state, cpu ticks, kernel wait =="
+        for task in /proc/"$1"/task/*; do
+            echo "$(basename "$task") $(cat "$task/comm") $(awk '{print $3, $14 + $15}' "$task/stat") $(sudo -n cat "$task/wchan" 2>/dev/null)"
+        done
+        echo "== kernel stacks =="
+        for task in /proc/"$1"/task/*; do
+            echo "-- $(basename "$task") $(cat "$task/comm")"
+            sudo -n cat "$task/stack" 2>/dev/null
+        done
+        echo "== python stacks =="
+        [ -x /tmp/pyspy/bin/py-spy ] && sudo -n timeout 10 /tmp/pyspy/bin/py-spy dump --pid "$1"
+        echo "== driver log =="
+        docker logs --tail 12 driver-camera 2>&1 | tr -d '\000'
+        echo "== kernel log =="
+        dmesg | tail -n 12
+    } > "$out" 2>&1
+    echo "$(date -Is) saved $out" >> "$LOG"
+}
+
 recover_camera() {
     docker stop -t 5 driver-camera > /dev/null 2>&1
     for try in 1 2 3; do
@@ -71,6 +99,7 @@ while true; do
             && [ $((ticks - last_ticks)) -lt "$STALLED_TICKS" ] \
             && [ $((now - last_restart)) -ge "$RESTART_GAP_S" ]; then
             echo "$(date -Is) camera driver stalled ($((ticks - last_ticks)) ticks), recovering" >> "$LOG"
+            save_stall "$pid"
             recover_camera
             last_restart=$(date +%s)
             pid=""

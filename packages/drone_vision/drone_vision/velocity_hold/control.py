@@ -164,16 +164,20 @@ def wrap(angle):
 class VoltageScale:
     """Thrust multiplier that keeps the lift of one command the same as the pack sags.
 
-    Motor speed follows command times pack voltage, so the command is scaled
-    by REF_V over the filtered voltage. On 2026-12-03 a pack that rested at
-    15.9 V fell to 14.1 V in the hover and 50 percent let the drone sink to
-    0.13 m, while the same 50 percent on a fuller pack climbed to 0.75 m.
-    The scale stays between LOW and HIGH. With no reading yet it is 1, and a
-    reading that stops keeps its last value, so the thrust never steps.
+    Motor speed follows command times pack voltage. Four hops on 2026-12-03
+    put numbers on that product: about 7.2 held 0.30 m, 7.0 sank to 0.12 m
+    (50 percent on a pack that had sagged to 14.0 V), and 7.45 to 7.55 shot
+    up to 0.75 m (50 percent at 15.0 V). So the command is scaled by REF_V
+    over the filtered pack voltage, and 50 percent from the altitude law is
+    always a product of 7.35: enough to climb, less than the hops that
+    overshot. A full pack therefore gets less than 50 percent and a sagging
+    one gets more. The scale stays between LOW and HIGH. With no reading yet
+    it is 1, and a reading that stops keeps its last value, so the thrust
+    never steps.
     """
 
-    REF_V = 15.6
-    LOW = 0.94
+    REF_V = 14.7
+    LOW = 0.90
     HIGH = 1.12
     TAU_S = 0.5
     MIN_V = 12.0

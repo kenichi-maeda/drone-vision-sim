@@ -13,6 +13,7 @@ import json
 import math
 import os
 import socket
+import struct
 import termios
 import threading
 import time
@@ -152,9 +153,14 @@ camera_ok = False
 model_ready = False
 infer_fps = 0.0
 camera_fps = 0.0
+skipped_frames = 0
 frame_id = 0
 last_frame_at = 0.0
-CAMERA_THROTTLE_MS = int(os.environ.get("CAMERA_THROTTLE_MS", "33"))
+# rosbridge "cbor-raw" hands over the serialized ROS message untouched. The JSON
+# path made rosbridge print every 36 KB frame as text first, which held the
+# picture to about 12 frames a second, 370 ms late. "json" is the old path.
+CAMERA_ENCODING = os.environ.get("CAMERA_ENCODING", "cbor-raw")
+CAMERA_THROTTLE_MS = int(os.environ.get("CAMERA_THROTTLE_MS", "20"))
 target_name = FLIGHT_TARGET
 detections = []
 matched = False
@@ -299,35 +305,122 @@ def pending_bytes(ws):
         return 0
 
 
-def publish_age_ms(raw):
-    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+def cbor_item(buf, pos=0):
+    """Decode one CBOR item at pos. Returns (value, next position).
+
+    Covers what a rosbridge cbor-raw publish holds: maps, arrays, text, byte
+    strings, integers, floats, and tags.
+    """
+    first = buf[pos]
+    major, info = first >> 5, first & 31
+    pos += 1
+    if major == 7:
+        if info == 27:
+            return struct.unpack_from(">d", buf, pos)[0], pos + 8
+        if info == 26:
+            return struct.unpack_from(">f", buf, pos)[0], pos + 4
+        if info == 25:
+            return struct.unpack_from(">e", buf, pos)[0], pos + 2
+        return {20: False, 21: True}.get(info), pos
+    if info < 24:
+        value = info
+    elif info == 24:
+        value, pos = buf[pos], pos + 1
+    elif info == 25:
+        value, pos = struct.unpack_from(">H", buf, pos)[0], pos + 2
+    elif info == 26:
+        value, pos = struct.unpack_from(">I", buf, pos)[0], pos + 4
+    elif info == 27:
+        value, pos = struct.unpack_from(">Q", buf, pos)[0], pos + 8
+    else:
+        raise ValueError("unsupported CBOR length")
+    if major == 0:
+        return value, pos
+    if major == 1:
+        return -1 - value, pos
+    if major == 2:
+        return bytes(buf[pos:pos + value]), pos + value
+    if major == 3:
+        return bytes(buf[pos:pos + value]).decode("utf-8", "replace"), pos + value
+    if major == 4:
+        items = []
+        for _ in range(value):
+            item, pos = cbor_item(buf, pos)
+            items.append(item)
+        return items, pos
+    if major == 5:
+        pairs = {}
+        for _ in range(value):
+            key, pos = cbor_item(buf, pos)
+            pairs[key], pos = cbor_item(buf, pos)
+        return pairs, pos
+    return cbor_item(buf, pos)  # major 6: a tag, keep the tagged value
+
+
+def cdr_compressed_image(cdr):
+    """(stamp in seconds, JPEG bytes) from a serialized sensor_msgs/CompressedImage."""
+    order = "<" if cdr[1] == 1 else ">"
+    pos = 4  # encapsulation header; alignment counts from here
+    sec, nanosec = struct.unpack_from(order + "iI", cdr, pos)
+    pos += 8
+    for _ in range(2):  # frame_id, then format
+        length = struct.unpack_from(order + "I", cdr, pos)[0]
+        pos += 4 + length
+        pos += -(pos - 4) % 4
+    length = struct.unpack_from(order + "I", cdr, pos)[0]
+    pos += 4
+    if length <= 0 or pos + length > len(cdr):
+        raise ValueError("bad image length")
+    return sec + nanosec / 1e9, bytes(cdr[pos:pos + length])
+
+
+def read_camera_message(raw):
+    """(stamp in seconds or None, JPEG bytes) from one rosbridge message, or None.
+
+    A binary frame is a cbor-raw publish. A text frame is the JSON form.
+    """
     try:
-        msg = json.loads(text)
-    except json.JSONDecodeError:
+        if isinstance(raw, (bytes, bytearray)):
+            msg, _ = cbor_item(raw)
+            if msg.get("op") != "publish":
+                return None
+            return cdr_compressed_image(msg["msg"]["bytes"])
+        msg = json.loads(raw)
+        if msg.get("op") != "publish":
+            return None
+        body = msg["msg"]
+        stamp = body.get("header", {}).get("stamp", {})
+        seconds = None
+        if stamp.get("sec") is not None:
+            seconds = stamp["sec"] + stamp.get("nanosec", 0) / 1e9
+        return seconds, decode_image_data(body["data"])
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, struct.error):
         return None
-    if msg.get("op") != "publish":
+
+
+def frame_age_ms(frame):
+    if frame is None or frame[0] is None:
         return None
-    stamp = msg.get("msg", {}).get("header", {}).get("stamp", {})
-    if stamp.get("sec") is None:
-        return None
-    return (time.time() - (stamp["sec"] + stamp.get("nanosec", 0) / 1e9)) * 1000.0
+    return (time.time() - frame[0]) * 1000.0
 
 
 def latest_socket_message(ws):
     """Keep the newest camera message and drop a backlog.
 
-    Closing the subscription makes the camera driver stop, so stale frames
-    are discarded here. A frame older than 400 ms is not shown. The next
-    read uses a short timeout so a half-arrived frame is not started.
+    The subscription stays open and stale frames are discarded here. A frame
+    older than 400 ms is not shown. The next read uses a short timeout so a
+    half-arrived frame is not started. Returns (stamp, JPEG) or None.
     """
-    raw = ws.recv()
+    global skipped_frames
+    frame = read_camera_message(ws.recv())
     ws.settimeout(0.02)
     skipped = 0
     try:
         for _ in range(300):
-            age = publish_age_ms(raw)
+            age = frame_age_ms(frame)
             stale = age is not None and age > 400
-            if not stale and pending_bytes(ws) < 40000:
+            # One whole frame is about 38 KB, so less than that is a frame still arriving.
+            if not stale and pending_bytes(ws) < 30000:
                 break
             try:
                 nxt = ws.recv()
@@ -335,13 +428,12 @@ def latest_socket_message(ws):
                 break
             if not nxt:
                 break
-            raw = nxt
+            frame = read_camera_message(nxt)
             skipped += 1
     finally:
         ws.settimeout(8)
-    if skipped:
-        print(f"skipped {skipped} old camera frames", flush=True)
-    return raw
+    skipped_frames += skipped
+    return frame
 
 
 def note_flight(key, **fields):
@@ -484,6 +576,7 @@ def flight_status_loop():
 
 def camera_loop():
     global latest_jpeg, latest_bgr, annotated_jpeg, camera_ok, camera_fps, frame_id, last_frame_at
+    global skipped_frames
     while True:
         ws = None
         try:
@@ -493,34 +586,31 @@ def camera_loop():
                 ws.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass
-            ws.send(json.dumps({
+            request = {
                 "op": "subscribe",
                 "topic": TOPIC,
                 "queue_length": 1,
                 "throttle_rate": CAMERA_THROTTLE_MS,
-            }))
-            print("camera subscribed", flush=True)
+            }
+            if CAMERA_ENCODING != "json":
+                request["compression"] = CAMERA_ENCODING
+            ws.send(json.dumps(request))
+            print(f"camera subscribed, {CAMERA_ENCODING}, every {CAMERA_THROTTLE_MS} ms", flush=True)
             window_start = time.time()
             window_count = 0
             while True:
                 try:
-                    raw = latest_socket_message(ws)
+                    frame = latest_socket_message(ws)
                 except WebSocketTimeoutException:
                     with state_lock:
                         camera_ok = False
                     print("camera idle, keeping the subscription", flush=True)
                     continue
-                if isinstance(raw, bytes):
-                    raw = raw.decode("utf-8", "replace")
-                msg = json.loads(raw)
-                if msg.get("op") != "publish":
+                if frame is None:
                     continue
-                jpg = decode_image_data(msg["msg"]["data"])
-                stamp = msg["msg"].get("header", {}).get("stamp", {})
-                frame_age_ms = None
-                if stamp.get("sec") is not None:
-                    frame_age_ms = (time.time() - (stamp["sec"] + stamp.get("nanosec", 0) / 1e9)) * 1000.0
-                if frame_age_ms is not None and frame_age_ms > 400:
+                jpg = frame[1]
+                age_ms = frame_age_ms(frame)
+                if age_ms is not None and age_ms > 400:
                     continue
                 decoded = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
                 if decoded is None:
@@ -549,8 +639,9 @@ def camera_loop():
                     fps = window_count / (now - window_start)
                     window_count = 0
                     window_start = now
-                    age = f", frame age {frame_age_ms:.0f} ms" if frame_age_ms is not None else ""
-                    print(f"camera {fps:.0f} fps, prepare {prepare_ms:.1f} ms{age}", flush=True)
+                    age = f", frame age {age_ms:.0f} ms" if age_ms is not None else ""
+                    dropped, skipped_frames = skipped_frames, 0
+                    print(f"camera {fps:.0f} fps, prepare {prepare_ms:.1f} ms{age}, skipped {dropped}", flush=True)
                 if not ok:
                     continue
                 with state_lock:

@@ -425,11 +425,25 @@ def test_pack_scale_is_one_before_any_reading():
 
 def test_pack_scale_lifts_a_sagging_pack_and_eases_a_full_one():
     low, full = VoltageScale(), VoltageScale()
-    low.add(14.1, 0.0)
-    full.add(16.4, 0.0)
-    assert low.scale == pytest.approx(15.6 / 14.1)
-    assert 0.50 * low.scale < 0.56
-    assert full.scale == pytest.approx(15.6 / 16.4)
+    low.add(14.0, 0.0)
+    full.add(15.3, 0.0)
+    assert low.scale == pytest.approx(14.7 / 14.0)
+    assert full.scale == pytest.approx(14.7 / 15.3)
+    # 50 percent from the law is the same thrust-times-voltage on both packs.
+    assert 0.50 * low.scale * 14.0 == pytest.approx(7.35)
+    assert 0.50 * full.scale * 15.3 == pytest.approx(7.35)
+
+
+def test_pack_scale_never_reaches_the_product_that_overshot():
+    # 50 percent at 15.0 V (7.5) climbed to 0.75 m on 2026-12-03.
+    for volts in (13.2, 14.0, 14.7, 15.3, 16.0, 16.3):
+        pack = VoltageScale()
+        pack.add(volts, 0.0)
+        assert 0.50 * pack.scale * volts <= 7.36
+    # A pack down to 13.2 V still gets the full product inside the 56 percent cap.
+    pack = VoltageScale()
+    pack.add(13.2, 0.0)
+    assert 0.50 * pack.scale <= 0.56
 
 
 def test_pack_scale_stays_inside_its_limits():

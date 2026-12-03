@@ -12,6 +12,7 @@ Usage: python3 -m drone_vision.velocity_hold.flight <sim|birdie> <monitor|fly>
 To use velocity hold in another flight script, use control.VelocityHold and flow.FlowEstimator.
 """
 
+import json
 import os
 import sys
 from math import asin, atan2, copysign, cos, hypot, sin
@@ -53,6 +54,10 @@ CAMERA_LOST_S = 2.0      # birdie: come down after this long without a frame in 
 MAX_HOLD_SPEED = 0.6     # m/s; staying faster than this for 1 s during hold levels out
 HOLD = "hold"            # script step that uses velocity hold instead of a fixed tilt
 DUCK_TOPIC = "/drone_vision/yolo_detection"
+# birdie: what the controller saw and sent, 10 lines a second in flight and one
+# a second on the ground. The separate recorder then does not need the IMU or
+# the height topic, which cost it a third of a core.
+TRACE_FILE = os.environ.get("BIRDIE_TRACE", "/tmp/birdie-metrics/hold.jsonl")
 USE_ATTITUDE_ONLY = (AttitudeTarget.IGNORE_ROLL_RATE | AttitudeTarget.IGNORE_PITCH_RATE
                      | AttitudeTarget.IGNORE_YAW_RATE)
 
@@ -169,6 +174,14 @@ class VelocityHoldNode(Node):
         self.step = 0                 # index into the script
         self.hold_yaw = 0.0           # heading held for the whole flight
         self.thrust = 0.0             # last thrust sent, for the log
+        self.sent_roll = self.sent_pitch = 0.0
+        self.trace, self.trace_time, self.trace_flush = None, 0.0, 0.0
+        if not self.sim:
+            try:
+                Path(TRACE_FILE).parent.mkdir(parents=True, exist_ok=True)
+                self.trace = open(TRACE_FILE, "a", buffering=1 << 16)
+            except OSError as error:
+                self.get_logger().warn(f"no flight trace: {error}")
         self.hold_off = False         # set by the speed guard
         self.fast_s = 0.0             # how long the speed guard has seen high speed
         self.alt_started = False      # first height sample must not kick the derivative
@@ -337,6 +350,7 @@ class VelocityHoldNode(Node):
         self.last_tick = now
         height = self.height()
         end = "land" if self.sim else "descend"
+        self.write_trace(now, height)
 
         # Stop when disarmed; come down on timeout or (sim) lost height.
         # On birdie, stay up and go back to STABILIZED so the pilot can arm again.
@@ -405,6 +419,47 @@ class VelocityHoldNode(Node):
             self.request("AUTO.LAND")
         elif self.phase == "descend":  # birdie: low thrust until the pilot disarms
             self.send_setpoint(0.0, 0.0, None, dt, thrust=self.cfg["thrust"][0])
+
+    def write_trace(self, now, height):
+        """Append one JSON line. A failure here stops the trace and never the flight."""
+        if self.trace is None or now - self.trace_time < (1.0 if self.phase == "wait" else 0.1):
+            return
+        self.trace_time = now
+        try:
+            vx, vy, valid = self.velocity()
+            mission = self.mission
+            row = {
+                "t": round(self.get_clock().now().nanoseconds * 1e-9, 3),
+                "phase": self.phase,
+                "mission": None if mission is None else mission.phase,
+                "armed": bool(self.state.armed),
+                "mode": self.state.mode,
+                "height": None if height is None else round(height, 3),
+                "raw": None if self.range_m is None else round(self.range_m, 3),
+                "roll": round(self.roll, 4),
+                "pitch": round(self.pitch, 4),
+                "yaw": round(self.yaw, 4),
+                "hold_yaw": round(self.hold_yaw, 4),
+                "thrust": round(self.thrust, 4),
+                "sent_roll": round(self.sent_roll, 4),
+                "sent_pitch": round(self.sent_pitch, 4),
+                "vx": round(vx, 3),
+                "vy": round(vy, 3),
+                "flow": bool(valid),
+                "camera_age": round(min(now - self.image_time, 999.0), 2),
+                "pack": None if self.pack.volts is None else round(self.pack.volts, 2),
+                "scale": round(self.pack.scale, 3),
+                "duck": None if mission is None else mission.code,
+                "duck_error": None if mission is None else round(mission.error, 3),
+                "turned": None if mission is None else round(mission.turned, 3),
+            }
+            self.trace.write(json.dumps(row, separators=(",", ":")) + "\n")
+            if now - self.trace_flush >= 1.0:
+                self.trace_flush = now
+                self.trace.flush()
+        except Exception as error:  # noqa: BLE001 - the trace must never stop a flight
+            self.trace = None
+            self.get_logger().warn(f"flight trace stopped: {error}")
 
     def go_offboard(self, reason):
         self.hold_yaw = self.yaw
@@ -505,6 +560,7 @@ class VelocityHoldNode(Node):
                 thrust = self.altitude.step(err, dt)
         low, high = self.cfg["thrust"]
         self.thrust = min(high, max(low, thrust))
+        self.sent_roll, self.sent_pitch = float(roll), float(pitch)
 
         msg = AttitudeTarget()
         msg.header.stamp = self.get_clock().now().to_msg()
@@ -543,6 +599,8 @@ class VelocityHoldNode(Node):
     def go(self, phase, reason):
         self.log(f"{self.phase} -> {phase}: {reason}")
         self.phase, self.phase_start = phase, monotonic()
+        self.trace_time = 0.0  # the next tick writes a trace line for the new phase
+        self.trace_flush = 0.0  # and puts it on disk
 
 
 def main():
