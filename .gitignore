@@ -9,6 +9,10 @@ __pycache__/
 *.onnx
 !assets/yolov8n.onnx
 
+# YOLOE weight for the real-drone page. Not vendored.
+# See docs/real-drone/README.md.
+yolo-dashboard/*.pt
+
 # Local approach-test and handoff notes
 docs/approach_test_*.md
 docs/handoff_*.md

@@ -11,7 +11,11 @@ disabled until the page requests one. Image size is only an approximate
 stopping cue; this is not metric ranging or obstacle avoidance.
 
 The physical Duckiedrone is a different aircraft and a different controller.
-See [docs/real_drone.md](docs/real_drone.md). Do not start `safe_hover.py` on it.
+Start it from [docs/real-drone/README.md](docs/real-drone/README.md): what to
+run, on Mac (OrbStack), Windows (WSL and Docker), and Linux.
+[docs/real-drone/files.md](docs/real-drone/files.md) says what each real-drone
+file does. Flight notes and saved parameters are in
+[docs/real_drone.md](docs/real_drone.md). Do not start `safe_hover.py` on it.
 
 Detection is strictly camera-only YOLO. No Matrix object
 pose, map coordinates, or simulator target labels feed detection or navigation.

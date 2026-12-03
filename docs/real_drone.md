@@ -360,6 +360,12 @@ attitude quaternion.
 
 ## Running it
 
+The duck mission is not this script. Start the session from
+[real-drone/README.md](real-drone/README.md), and see
+[real-drone/files.md](real-drone/files.md) for what each file does. The
+commands below start the older `scripts/birdie_flight.py`. Do not run that
+at the same time as `velocity_hold.flight birdie fly`. Both publish attitude.
+
 Copy the script into the companion and start one process. A second copy also
 publishes setpoints. The shell line matches `birdie_flight`, so kill the
 python process and its shell parent, then confirm one pair is left.
@@ -550,6 +556,9 @@ Not done, and what each would take:
 Leave `zenoh-router`, `dtps`, `device-proxy` and `dashboard` running.
 
 ## Files on this branch
+
+The list of what runs, and what to leave stopped, is
+[real-drone/files.md](real-drone/files.md).
 
 - `scripts/birdie_guard.sh` keeps the real camera and height publishing. See
   "Sensors that go quiet".

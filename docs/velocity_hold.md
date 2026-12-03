@@ -26,6 +26,9 @@ Gains are in `packages/drone_vision/config/` (`velocity_pid.yaml`, `z_pid.yaml` 
 
 ## Running it
 
+The session checklist (laptop page, tunnel, Mission Control, and these
+processes) is in [real-drone/README.md](real-drone/README.md).
+
 `flight.py` runs inside the drone's `ros2-mavros` container, which has OpenCV, numpy and
 MAVROS. No image build is needed: copy the package in and run it.
 
