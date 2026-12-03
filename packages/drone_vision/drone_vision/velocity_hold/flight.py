@@ -50,7 +50,7 @@ FLOW_FPS = 15.0          # frames per (sim) second used for flow, about the real
 FLOW_TIMEOUT_S = 0.3     # older flow (in sim seconds) counts as missing
 MAX_HOLD_SPEED = 0.6     # m/s; staying faster than this for 1 s during hold levels out
 HOLD = "hold"            # script step that uses velocity hold instead of a fixed tilt
-DUCK_TOPIC = "/drone_vision/yolo_detection"
+DUCK_TOPIC = os.environ.get("DUCK_TOPIC", "/drone_vision/yolo_detection")
 USE_ATTITUDE_ONLY = (AttitudeTarget.IGNORE_ROLL_RATE | AttitudeTarget.IGNORE_PITCH_RATE
                      | AttitudeTarget.IGNORE_YAW_RATE)
 
@@ -65,6 +65,19 @@ PLATFORMS = {
         "max_tilt": 0.10,
         "timeout_s": 150.0,
         "script": [(0.0, 0.0, 5.0), (0.0, 0.05, 2.0), (HOLD, HOLD, 15.0)],
+    },
+    # Sim test of the birdie duck mission: same DuckMission and velocity hold, with the
+    # sim's thrust (hover near 70 percent), height sensor and clock. Someone arms it.
+    "sim_nav": {
+        "range_topic": f"/{ROBOT}/bottom_tof_driver_node/range",
+        "tilt_deg": 50.0,
+        "z_pid": "z_pid.yaml",
+        "thrust": (0.55, 0.85),        # 55 percent is the slow descent in the sim
+        "max_tilt": 0.05,
+        "timeout_s": 120.0,
+        "hold_m": 0.30,                # birdie's hold height
+        "takeoff_thrust": 0.74,        # above the sim hover, as birdie starts at 50 with no height
+        "script": [(HOLD, HOLD, 120.0)],
     },
     "birdie": {
         "range_topic": f"/{ROBOT}/altitude_node/altitude",
@@ -99,6 +112,8 @@ class VelocityHoldNode(Node):
         super().__init__("velocity_hold")
         self.cfg = PLATFORMS[platform]
         self.sim = platform == "sim"
+        self.platform = platform
+        self.sim_clock = platform in ("sim", "sim_nav")
         self.fly = fly
 
         # Latest sensor readings
@@ -132,7 +147,7 @@ class VelocityHoldNode(Node):
         self.create_subscription(Range, self.cfg["range_topic"], self.on_range, sensor)
         self.create_subscription(Imu, "/mavros/imu/data", self.on_imu, sensor)
         self.create_subscription(CompressedImage, f"/{ROBOT}/camera_node/image/compressed", self.on_image, sensor)
-        if self.sim:
+        if self.sim_clock:
             self.create_subscription(Mavlink, "/uas1/mavlink_source", self.on_mavlink, sensor)
 
         if fly:
@@ -146,7 +161,7 @@ class VelocityHoldNode(Node):
         """Controllers, flight state, and the MAVROS publisher and services."""
         low, high = self.cfg["thrust"]
         self.altitude = PID.from_yaml(CONFIG / self.cfg["z_pid"], out_min=low, out_max=high)
-        self.alt_law = None if self.sim else BirdieAltitude.from_yaml(CONFIG / self.cfg["z_pid"])
+        self.alt_law = BirdieAltitude.from_yaml(CONFIG / self.cfg["z_pid"]) if self.platform == "birdie" else None
         self.hold = VelocityHold.from_yaml(CONFIG / "velocity_pid.yaml", max_tilt=self.cfg["max_tilt"])
         self.mission = None if self.sim else DuckMission()
         self.mission_phase = "hover"
@@ -294,7 +309,7 @@ class VelocityHoldNode(Node):
             self.log(f"waiting for camera and height (height {self.height()})")
             return
         r, speed = self.result, self.sim_speed.factor  # latest reading, however old
-        sim = f" | sim speed {speed:.2f}" if self.sim else ""
+        sim = f" | sim speed {speed:.2f}" if self.sim_clock else ""
         self.log(f"v fwd {r.vx / speed:+.2f} left {r.vy / speed:+.2f} m/s | "
                  f"moved fwd {self.moved_x:+.2f} left {self.moved_y:+.2f} m, "
                  f"turned {np.rad2deg(self.turned):+.0f} deg | "
@@ -395,7 +410,7 @@ class VelocityHoldNode(Node):
         if now - self.last_log > 0.5:
             self.last_log = now
             vx, vy, valid = self.velocity()
-            sim = f", sim speed {self.sim_speed.factor:.2f}" if self.sim else ""
+            sim = f", sim speed {self.sim_speed.factor:.2f}" if self.sim_clock else ""
             raw = 0.0 if self.range_m is None else self.range_m
             feed = ""
             if self.alt_law is not None:
@@ -453,9 +468,9 @@ class VelocityHoldNode(Node):
                 # Birdie: 42 to 50 percent at every height. 34 percent is the descent.
                 thrust = self.alt_law.step(height, dt)
             elif height is None:
-                thrust = self.altitude._k
+                thrust = self.cfg.get("takeoff_thrust", self.altitude._k)
             else:
-                err = HOLD_HEIGHT_M - height
+                err = self.cfg.get("hold_m", HOLD_HEIGHT_M) - height
                 # The first real height is not a sudden jump from zero error.
                 if not self.alt_started:
                     self.altitude.err = err
