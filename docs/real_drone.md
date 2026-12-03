@@ -338,10 +338,15 @@ The camera driver can also freeze while the sensor keeps streaming. Its main
 thread waits inside `capture_array`, nothing is logged, and its own
 stale-stream check cannot run. A working driver uses about 35 CPU ticks a
 second and a frozen one uses none. Every 5 seconds the guard compares the
-driver's CPU ticks, and under 15 ticks restarts `driver-camera`, waits 8
-seconds, and restarts `ros2-camera`. The ROS camera bridge does not pick a
-restarted driver up by itself, so restarting the driver alone leaves the ROS
-image topic empty. The picture is back about 35 seconds after a freeze.
+driver's CPU ticks. Under 15 ticks it stops `driver-camera`, runs a plain
+V4L2 capture until the receiver counts frames, starts the driver, waits 8
+seconds, and restarts `ros2-camera`. The capture matters: at 16:12 on
+2026-12-03 the driver froze by itself and three plain restarts in a row left
+the sensor silent (no `unicam` interrupts, "Camera frontend has timed out").
+A raw capture with the driver stopped got frames at once and the driver
+streamed after it. The ROS camera bridge does not pick a restarted driver up
+by itself, so the driver alone leaves the ROS image topic empty. The picture
+is back about 30 seconds after a freeze. Why the driver freezes is not known.
 
 The 8091 page marks a picture older than 2 seconds "CAMERA STOPPED", adds
 "NO CAMERA" to the flight line, and drops READY. It asks rosbridge for a
