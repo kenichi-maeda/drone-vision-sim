@@ -353,7 +353,62 @@ streamed after it. The ROS camera bridge does not pick a restarted driver up
 by itself, so the driver alone leaves the ROS image topic empty. The picture
 is back 40 to 60 seconds after a freeze: the bridge needs about 20 seconds to
 start. A driver that freezes again is recovered from 20 seconds after the last
-recovery ended. Why the driver freezes is not known.
+recovery ended.
+
+### Stream watchdog inside the driver
+
+The guard takes most of a minute. `scripts/picamera2_null_preview.py` is a
+faster first step. It is picamera2 0.3.36's `previews/null_preview.py` with a
+watchdog in `thread_func`, the camera event loop and the one thread that
+still runs during a freeze. When the stream is started and no frame has
+arrived for 1 second (4 seconds after a start), it stops and starts the
+stream in place, at most twice, and logs
+`birdie camera watchdog: no frame for N s, restarting the stream ...` with
+how many requests were unseen, held and waiting. The driver process, its
+shared memory and `ros2-camera` stay up. If two restarts bring no frame it
+goes quiet, the driver uses no CPU, and the guard recovers it as before.
+
+It is installed in the `driver-camera` container, with the original beside
+it as `null_preview.py.orig`. The file is in the container's own layer: it
+survives a restart and is lost when the container is recreated (a `dts`
+update). To put it back, then restart the driver the way the guard does:
+
+```bash
+D=/usr/local/lib/python3.12/dist-packages/picamera2/previews
+docker cp picamera2_null_preview.py driver-camera:/tmp/null_preview.new
+docker exec driver-camera sh -c "[ -f $D/null_preview.py.orig ] || cp -p $D/null_preview.py $D/null_preview.py.orig; python3 -m py_compile /tmp/null_preview.new && cp /tmp/null_preview.new $D/null_preview.py"
+```
+
+`docker exec driver-camera touch /tmp/birdie-camera-restart` runs one
+restart on purpose. On 2026-12-03 that took well under a second: the page
+never fell below 20 fps in any one-second window, the flight script's
+picture age stayed under 0.05 s, and neither container restarted.
+`packages/drone_vision/test/test_camera_watchdog.py` drives the same file
+against a stand-in camera.
+
+What is tested is the restart and the rule that calls it. Whether a restart
+clears a real freeze is not known until one happens with this file loaded.
+
+### What a freeze looks like
+
+At 17:00:50 every thread of the driver was asleep: the main thread in
+`capture_array` waiting for its job, picamera2's two threads in `select`,
+and libcamera's two threads in `poll`. None was inside a camera, codec or
+ISP call in the kernel. The receiver still counted 163 interrupts in that
+second, so the sensor was sending frames and libcamera was completing no
+requests.
+
+One reading is a lost wake-up inside picamera2: a completed request sits in
+its list and nothing wakes the event loop. Reading the code does not support
+that as the whole story. The listen thread appends the request and then
+writes the wake-up byte, and the event loop drains the pipe and then takes
+the list, so a request cannot be stranded that way. The stream also has six
+buffers, so one stranded request would be picked up with the next frame
+33 ms later. A stream that stays stopped needs all six buffers out of
+circulation. The watchdog's log line prints the three list lengths at the
+next freeze. All zero means the requests are stuck or dropped below
+picamera2. The patched loop also takes requests on every 200 ms timeout, so
+a lost wake-up, if there is one, heals by itself.
 
 The 8091 page dims a picture older than 2 seconds and writes "CAMERA STOPPED"
 across its middle, adds "NO CAMERA" to the flight line, and drops READY. The
@@ -384,10 +439,52 @@ A frontend timeout with `Detected resolution: 0x0` in
 sending pixels, and the simulator key has nothing to do with it. Do not unload
 `bcm2835_unicam_legacy` to chase it. That unload hung the kernel.
 
+## CPU on the Pi
+
+Measured at 16:39 UTC on 2026-12-03, disarmed, as percent of one core (400
+fills the Pi). The Pi was 92 percent busy, load average 13, 42.8 C, not
+throttled, at its 1.8 GHz maximum.
+
+| Process | Percent of one core |
+|---|---|
+| rosbridge | 72 |
+| mavros | 64 |
+| camera driver | 43 |
+| flight script, waiting on the ground | 35 |
+| altitude node | 26 |
+| `ros2-camera` | 14 |
+| bottom ToF driver and its ROS bridge | 21 |
+| left and right ToF drivers and bridges | 13 |
+| `scripts/record_metrics.py` | 9 (the old logger was 39) |
+| `dtps` | 5 |
+
+Not done, and what each would take:
+
+- Stop `driver-tof-left`, `ros2-tof-left`, `driver-tof-right` and
+  `ros2-tof-right`: 13 percent. Only the recorder and rosbridge read those
+  topics; the flight script and mavros use the bottom sensor. Their restart
+  policy is `unless-stopped`, so a stopped one stays stopped across a reboot
+  until `docker start`. The same is true of `driver-tof-top` and
+  `ros2-tof-top`, stopped on 2026-12-03 because no top sensor is fitted.
+- Cut the mavros `plugin_allowlist` in `px4_config.yaml` to `imu`,
+  `sys_status`, `sys_time`, `command`, `manual_control`, `setpoint_raw`,
+  `distance_sensor` and `param`: about 10 percent, estimated. Needs a mavros
+  restart and a hover test.
+- Bottom ToF from 30 Hz to its 10 Hz preset: several percent. Height updates
+  go from 33 ms to 100 ms, so it needs a hover test.
+- Camera from 30 to 15 fps in
+  `/data/config/node/camera_driver_front_center/birdie.yaml`: unmeasured,
+  and the page drops to 15 fps.
+
+Leave `zenoh-router`, `dtps`, `device-proxy` and `dashboard` running.
+
 ## Files on this branch
 
 - `scripts/birdie_guard.sh` keeps the real camera and height publishing. See
   "Sensors that go quiet".
+- `scripts/picamera2_null_preview.py` is the camera library file with the
+  stream watchdog. It goes inside the `driver-camera` container. See "Stream
+  watchdog inside the driver".
 - `scripts/record_metrics.py` is the read-only recorder. It runs inside
   `ros2-mavros` and writes what the flight controller reports (accepted
   thrust, motor outputs, pack, mode, PX4 text) to
