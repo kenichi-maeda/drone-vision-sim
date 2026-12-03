@@ -516,6 +516,15 @@ A frontend timeout with `Detected resolution: 0x0` in
 sending pixels, and the simulator key has nothing to do with it. Do not unload
 `bcm2835_unicam_legacy` to chase it. That unload hung the kernel.
 
+At 18:13:47 UTC the drone was lifted off the charger and the last frame
+arrived within 0.2 s. The battery stayed connected, the Pi did not reboot,
+and the pack voltage did not dip. The chip still answered (`0x300A` read
+`5647`, streaming register `0x0100` read 1) and the receiver counted 0
+interrupts. A battery pull at 18:20 booted a new kernel and the receiver
+was still at 0 at 18:25. The full account, including the guard hanging on
+`docker inspect` at that boot, is in
+[real-drone/what-we-know.md](real-drone/what-we-know.md).
+
 ## CPU on the Pi
 
 Measured at 16:39 UTC on 2026-12-03, disarmed, as percent of one core (400

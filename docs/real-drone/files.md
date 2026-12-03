@@ -93,6 +93,7 @@ change to the Pi:
 | File | Role |
 | --- | --- |
 | `docs/real-drone/README.md` | What to start. |
+| `docs/real-drone/what-we-know.md` | The state of birdie at the end of 2026-12-03: both duck hops, the unflown changes, and the camera fault. |
 | `docs/real-drone/files.md` | This page. |
 | `docs/real_drone.md` | Aircraft, saved PX4 parameters, trim, sensor failures, and the flights that set the current limits. |
 | `docs/velocity_hold.md` | How velocity hold measures speed, the handheld carry test, and the gains. |

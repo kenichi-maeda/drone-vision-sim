@@ -4,9 +4,12 @@ This is the session checklist for the physical Duckiedrone. The aircraft is
 `birdie`, a DD24-B. The simulator robot is `birdie123test` and uses a
 different program. Do not start `safe_hover.py` on birdie.
 
-What each file does is in [files.md](files.md). Flight history, trim, and the
-saved PX4 parameters are in [../real_drone.md](../real_drone.md). The velocity
-hold itself is in [../velocity_hold.md](../velocity_hold.md).
+Read [what-we-know.md](what-we-know.md) before you change code or fly. It is
+the state of this aircraft at the end of 2026-12-03: the two duck hops, the
+control changes that have not flown, and why the camera went silent.
+What each file does is in [files.md](files.md). Earlier flights, trim, and
+the saved PX4 parameters are in [../real_drone.md](../real_drone.md). The
+velocity hold itself is in [../velocity_hold.md](../velocity_hold.md).
 
 Official bring-up, if the robot has never been set up, is the
 [Duckiedrone operation manual (ente)](https://docs.duckietown.com/ente/opmanual-dd24/intro.html).
@@ -206,9 +209,13 @@ and it lands if the frames stop for 2 seconds in flight.
 
 ## If the picture is down
 
-Read `~/birdie-guard/guard.log` on the Pi. A line `raw capture N: 0 receiver
-interrupts` that repeats means the sensor is not sending pixels. Unplug the
-battery, reseat the camera ribbon at the Pi and at the camera, and power on.
+Read `~/birdie-guard/guard.log` on the Pi, then the camera section of
+[what-we-know.md](what-we-know.md). The three failures look alike on the
+page and are not the same fault. A line `raw capture N: 0 receiver
+interrupts` that repeats means the sensor is not sending pixels. That is
+the state the camera was left in at 18:25 UTC on 2026-12-03, including
+after a battery pull. Unplug the battery, reseat the camera ribbon at the
+Pi and at the camera, and power on.
 Do not unload `bcm2835_unicam_legacy` or `ov5647`. That unload has hung the
 kernel. Carrying the drone has frozen the driver; wait until the page says
 READY before arming.
