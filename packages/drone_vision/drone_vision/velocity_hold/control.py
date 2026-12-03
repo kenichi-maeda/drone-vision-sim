@@ -164,12 +164,17 @@ def wrap(angle):
 class DuckMission:
     """Birdie search: still hover, one circle, face the duck, creep in, land.
 
+    The circle starts once the height has stayed near the hold height for
+    SETTLE_S. A hop that never settles still circles after HOVER_S in the air.
     A code 1 or 2 lock stops the circle. Thrust stays with BirdieAltitude,
     and tilt stays with VelocityHold. Positive yaw rate turns left.
     """
 
     FLYING_M = 0.10
     HOVER_S = 8.0
+    HOLD_M = 0.30
+    SETTLE_BAND_M = 0.06
+    SETTLE_S = 1.5
     LOST_RESET_S = 1.0
     DIP_S = 0.4
     SCAN_RATE = 0.45
@@ -191,6 +196,7 @@ class DuckMission:
         self.phase = "hover"
         self.reason = ""
         self.credit = 0.0
+        self.settled = 0.0
         self.lost = 0.0
         self.yaw_cmd = None
         self.prev_yaw = None
@@ -224,7 +230,10 @@ class DuckMission:
                 self.credit += dt
             elif self.lost >= self.LOST_RESET_S:
                 self.credit = 0.0
-            if self.credit < self.HOVER_S:
+            if height is not None:
+                near = abs(height - self.HOLD_M) <= self.SETTLE_BAND_M
+                self.settled = self.settled + dt if near else 0.0
+            if self.credit < self.HOVER_S and self.settled < self.SETTLE_S:
                 return "hover", None, 0.0, 0.0
             self.yaw_cmd = self.prev_yaw = yaw
             self.turned = 0.0

@@ -11,6 +11,7 @@ import base64
 import fcntl
 import json
 import math
+import os
 import socket
 import termios
 import threading
@@ -152,6 +153,8 @@ model_ready = False
 infer_fps = 0.0
 camera_fps = 0.0
 frame_id = 0
+last_frame_at = 0.0
+CAMERA_THROTTLE_MS = int(os.environ.get("CAMERA_THROTTLE_MS", "33"))
 target_name = FLIGHT_TARGET
 detections = []
 matched = False
@@ -353,6 +356,7 @@ def flight_snapshot():
     with state_lock:
         data = {key: flight_state.get(key) for key in ("armed", "mode", "status", "voltage", "percent", "height")}
         seen = dict(flight_state["seen"])
+        picture = now - last_frame_at <= 1.5
 
     def fresh(key, limit):
         stamp = seen.get(key)
@@ -364,7 +368,9 @@ def flight_snapshot():
     voltage = data["voltage"] if fresh("battery", 5.0) else None
     percent = data["percent"] if fresh("battery", 5.0) else None
     height = data["height"] if fresh("height", 2.0) else None
-    ready = armed is False and mode == "STABILIZED" and status == 3 and voltage is not None and height is not None
+    # Without a live picture the drone cannot hold position or see the duck.
+    ready = (armed is False and mode == "STABILIZED" and status == 3 and voltage is not None
+             and height is not None and picture)
     if armed is False:
         arm_text = "DISARMED"
     elif armed is True:
@@ -384,6 +390,8 @@ def flight_snapshot():
         battery_text,
         f"height {height:.2f} m" if height is not None else "height --",
     ))
+    if not picture:
+        line += "  NO CAMERA"
     return {
         "ready": ready,
         "line": line,
@@ -475,7 +483,7 @@ def flight_status_loop():
 
 
 def camera_loop():
-    global latest_jpeg, latest_bgr, annotated_jpeg, camera_ok, camera_fps, frame_id
+    global latest_jpeg, latest_bgr, annotated_jpeg, camera_ok, camera_fps, frame_id, last_frame_at
     while True:
         ws = None
         try:
@@ -489,7 +497,7 @@ def camera_loop():
                 "op": "subscribe",
                 "topic": TOPIC,
                 "queue_length": 1,
-                "throttle_rate": 120,
+                "throttle_rate": CAMERA_THROTTLE_MS,
             }))
             print("camera subscribed", flush=True)
             window_start = time.time()
@@ -548,6 +556,7 @@ def camera_loop():
                 with state_lock:
                     annotated_jpeg = buf.tobytes()
                     frame_id += 1
+                    last_frame_at = time.time()
                     camera_ok = True
                     if fps is not None:
                         camera_fps = fps
@@ -562,6 +571,26 @@ def camera_loop():
                     ws.close()
                 except Exception:
                     pass
+
+
+def current_frame():
+    """The newest annotated frame. A frozen picture is marked, so it is not read as live."""
+    with state_lock:
+        jpg = annotated_jpeg
+        age = time.time() - last_frame_at
+    if not jpg:
+        return blank_frame("waiting for camera")
+    if age <= 2.0:
+        return jpg
+    view = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if view is None:
+        return jpg
+    cv2.rectangle(view, (0, 0), (view.shape[1], 58), (30, 30, 190), -1)
+    cv2.putText(view, "CAMERA STOPPED", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(view, f"last picture {age:.0f} s ago. Do not arm.", (8, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                (255, 255, 255), 1, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+    return buf.tobytes() if ok else jpg
 
 
 def blank_frame(text):
@@ -1227,11 +1256,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(snapshot()), "application/json")
             return
         if self.path.startswith("/frame.jpg"):
-            with state_lock:
-                jpg = annotated_jpeg
-            if not jpg:
-                jpg = blank_frame("waiting for camera")
-            self._send(200, jpg, "image/jpeg")
+            self._send(200, current_frame(), "image/jpeg")
             return
         if self.path.startswith("/stream"):
             self.send_response(200)
@@ -1246,10 +1271,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             try:
                 while True:
-                    with state_lock:
-                        jpg = annotated_jpeg
-                    if not jpg:
-                        jpg = blank_frame("waiting for camera")
+                    jpg = current_frame()
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n")
                     self.wfile.write(jpg)
                     self.wfile.write(b"\r\n")

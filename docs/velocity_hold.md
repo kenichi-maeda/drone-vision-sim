@@ -92,8 +92,10 @@ Stop `scripts/birdie_flight.py` first. The two scripts both publish attitude, so
 1. streams attitude and thrust;
 2. switches to OFFBOARD after 1.2 s;
 3. holds with the same altitude governor, and tilts against the camera velocity;
-4. after the height has stayed above 0.10 m for 8 seconds, turns once at 0.45 rad/s until the rubber duck is in frame;
+4. once the height has stayed within 0.06 m of 0.30 m for 1.5 seconds, turns once at 0.45 rad/s until the rubber duck is in frame. A hop that never settles there still turns after 8 seconds above 0.10 m;
 5. faces the duck and creeps forward at 0.15 m/s without yawing while it stays centered, then lowers thrust to 0.34 when the duck is too close, when the full turn finds nothing, or at 120 seconds.
+
+The script does not take off blind. If no camera frame arrived in the second before the arm, it logs "No camera picture. Not taking off. Disarm." and leaves the motors at the idle of the zero stick; that arm stays refused until Space. If the frames stop for 2 seconds in flight, it lowers thrust to 0.34 with the reason "camera picture stopped". On 2026-12-03 a hop flew with a frozen camera driver: the tilt stayed level, the drone drifted, and the full turn found no duck.
 
 The duck lock comes from the 8091 page on `/drone_vision/yolo_detection`. A sample older than 0.8 seconds is ignored. While the camera flow is missing, the tilt stays level for that sample and the velocity integral is kept. Only the altitude PID runs. After Space, the script stays running, returns to STABILIZED, and waits for another arm. It does not do that while the heartbeat status is 8.
 

@@ -216,6 +216,23 @@ def test_duck_eight_seconds_above_ten_centimeters_starts_the_circle():
     assert out[0] == "circle" and out[2] == pytest.approx(0.45) and out[3] == 0.0
 
 
+def test_duck_settled_height_starts_the_circle_early():
+    mission = DuckMission()
+    steps = 0
+    while mission.step(DT, 0.31, 0.3)[0] == "hover":
+        steps += 1
+    assert steps * DT == pytest.approx(DuckMission.SETTLE_S, abs=2 * DT)
+
+
+def test_duck_height_leaving_the_band_restarts_the_settle_time():
+    mission = DuckMission()
+    for _ in range(int(1.0 / DT)):
+        mission.step(DT, 0.30, 0.3)
+    mission.step(DT, 0.40, 0.3)
+    for _ in range(int(1.0 / DT)):
+        assert mission.step(DT, 0.30, 0.3)[0] == "hover"
+
+
 def test_duck_hover_needs_more_than_ten_centimeters():
     mission = DuckMission()
     for _ in range(400):

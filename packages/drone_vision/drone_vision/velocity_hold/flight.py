@@ -48,6 +48,8 @@ RATE_HZ = 20.0           # control loop rate
 HOLD_HEIGHT_M = 0.5
 FLOW_FPS = 15.0          # frames per (sim) second used for flow, about the real camera rate
 FLOW_TIMEOUT_S = 0.3     # older flow (in sim seconds) counts as missing
+CAMERA_ARM_AGE_S = 1.0   # birdie: no takeoff without a camera frame this recent
+CAMERA_LOST_S = 2.0      # birdie: come down after this long without a frame in flight
 MAX_HOLD_SPEED = 0.6     # m/s; staying faster than this for 1 s during hold levels out
 HOLD = "hold"            # script step that uses velocity hold instead of a fixed tilt
 DUCK_TOPIC = "/drone_vision/yolo_detection"
@@ -115,6 +117,8 @@ class VelocityHoldNode(Node):
         self.sim_speed = SimSpeed()   # stays 1.0 on the real drone
         self.result, self.result_time = None, 0.0
         self.last_frame = 0.0
+        self.image_time = 0.0
+        self.refused = False  # this arm was refused; it stays refused until disarmed
 
         # Monitor totals since the start, in the starting heading
         self.frames = self.valid_frames = 0
@@ -241,6 +245,7 @@ class VelocityHoldNode(Node):
         tracked. Building it on the first airborne frame blocked the thrust
         commands for more than a second and PX4 dropped the motors.
         """
+        self.image_time = monotonic()
         if self.flow is None:
             gray = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_GRAYSCALE)
             if gray is not None:
@@ -347,9 +352,19 @@ class VelocityHoldNode(Node):
                 self.lock_logged = False
                 if self.state.mode not in ("", "STABILIZED"):
                     self.request("STABILIZED")
+            if not self.state.armed:
+                self.refused = False
             if self.state.armed and not locked:
-                self.start = now
-                self.go_offboard("armed by the pilot")
+                # Blind, the drone cannot hold position or find the duck. The motors
+                # stay at the idle of the zero stick until the pilot disarms.
+                if self.refused or now - self.image_time > CAMERA_ARM_AGE_S:
+                    self.refused = True
+                    if now - self.last_log > 1.0:
+                        self.last_log = now
+                        self.log("No camera picture. Not taking off. Disarm.")
+                else:
+                    self.start = now
+                    self.go_offboard("armed by the pilot")
         elif self.phase == "takeoff":  # sim: PX4 takes off by itself
             self.request("AUTO.TAKEOFF", arm=True)
             if height is not None and height > 0.4:
@@ -370,6 +385,10 @@ class VelocityHoldNode(Node):
                     self.alt_law.reset()
                 self.go("script", "OFFBOARD confirmed")
         elif self.phase == "script":
+            if not self.sim and now - self.image_time > CAMERA_LOST_S:
+                self.go("descend", "camera picture stopped")
+                self.send_setpoint(0.0, 0.0, None, dt, thrust=self.cfg["thrust"][0])
+                return
             self.fly_script(now, height, dt)
         elif self.phase == "land":  # sim: PX4 lands by itself
             self.request("AUTO.LAND")

@@ -330,11 +330,23 @@ curl -s http://localhost:11411/data/hil/connection/
 curl -s -X POST -H 'Content-Type: application/json' --data null http://localhost:11411/data/hil/connection/
 ```
 
-`scripts/birdie_guard.sh` does that every second. It also restarts
-`driver-camera` when libcamera has logged a frontend timeout, because the
-driver stays up and silent after that. It is installed on the Pi at
-`~/birdie-guard/guard.sh`, started from duckie's crontab at boot, and it logs
-to `~/birdie-guard/guard.log`.
+`scripts/birdie_guard.sh` does that every second. It is installed on the Pi
+at `~/birdie-guard/guard.sh`, started from duckie's crontab at boot, and it
+logs to `~/birdie-guard/guard.log`.
+
+The camera driver can also freeze while the sensor keeps streaming. Its main
+thread waits inside `capture_array`, nothing is logged, and its own
+stale-stream check cannot run. A working driver uses about 35 CPU ticks a
+second and a frozen one uses none. Every 5 seconds the guard compares the
+driver's CPU ticks, and under 15 ticks restarts `driver-camera`, waits 8
+seconds, and restarts `ros2-camera`. The ROS camera bridge does not pick a
+restarted driver up by itself, so restarting the driver alone leaves the ROS
+image topic empty. The picture is back about 35 seconds after a freeze.
+
+The 8091 page marks a picture older than 2 seconds "CAMERA STOPPED", adds
+"NO CAMERA" to the flight line, and drops READY. It asks rosbridge for a
+frame every 33 ms (`CAMERA_THROTTLE_MS`) and shows about 22 frames a second
+over the lab Wi-Fi.
 
 A frontend timeout with `Detected resolution: 0x0` in
 `v4l2-ctl -d /dev/video0 --log-status` is a different fault. The sensor is not
