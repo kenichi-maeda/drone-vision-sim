@@ -10,12 +10,17 @@
 # frames. Its main thread then waits inside capture_array forever, so its own
 # stale-stream monitor never runs. A working driver uses about 35 CPU ticks a
 # second and a stalled one uses none, so a driver that used almost no CPU over
-# the last few seconds is recovered, at most every 45 seconds. The ROS camera
-# bridge is restarted after it, because it does not reconnect by itself.
+# the last few seconds is recovered. The ROS camera bridge is restarted after
+# it, because it does not reconnect by itself.
+#
+# Carrying the drone froze three drivers in a row on 2026-12-03, each within
+# seconds of starting. A new driver publishes 5 to 16 s after it starts and is
+# about 12 s old when a recovery ends, so it is checked again from 20 s after
+# that. Waiting 45 s only left the picture dark for longer.
 
 KEY_URL="http://localhost:11411/data/hil/connection/"
 LOG="${BIRDIE_GUARD_LOG:-$HOME/birdie-guard/guard.log}"
-RESTART_GAP_S=45
+RESTART_GAP_S=20
 DRIVER_CHECK_EVERY=5
 STALLED_TICKS=15
 
@@ -60,7 +65,8 @@ save_stall() {
 }
 
 recover_camera() {
-    docker stop -t 5 driver-camera > /dev/null 2>&1
+    # A frozen driver does not answer the stop signal, so do not wait long for it.
+    docker stop -t 2 driver-camera > /dev/null 2>&1
     for try in 1 2 3; do
         before=$(frames_seen)
         sudo -n timeout 5 v4l2-ctl -d /dev/video0 \

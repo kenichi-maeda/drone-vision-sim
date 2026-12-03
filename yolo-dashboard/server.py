@@ -676,12 +676,30 @@ def current_frame():
     view = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
     if view is None:
         return jpg
-    cv2.rectangle(view, (0, 0), (view.shape[1], 58), (30, 30, 190), -1)
-    cv2.putText(view, "CAMERA STOPPED", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
-    cv2.putText(view, f"last picture {age:.0f} s ago. Do not arm.", (8, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                (255, 255, 255), 1, cv2.LINE_AA)
+    mark_stopped(view, age)
     ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
     return buf.tobytes() if ok else jpg
+
+
+def mark_stopped(view, age):
+    """Dim a frozen picture and write the notice across its middle.
+
+    The Mission Control camera block crops the top and bottom of this tall
+    picture, so a notice at the top edge is cut off there.
+    """
+    height, width = view.shape[:2]
+    view[:] = (view * 0.35).astype(np.uint8)
+    middle = height // 2
+    cv2.rectangle(view, (0, middle - 46), (width, middle + 46), (30, 30, 190), -1)
+    lines = (
+        ("CAMERA STOPPED", 1.0, 2, middle - 8),
+        (f"no picture for {age:.0f} s. Do not arm.", 0.6, 1, middle + 28),
+    )
+    for text, scale, thick, baseline in lines:
+        size = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0]
+        left = max(4, (width - size[0]) // 2)
+        cv2.putText(view, text, (left, baseline), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), thick,
+                    cv2.LINE_AA)
 
 
 def blank_frame(text):

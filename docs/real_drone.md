@@ -351,10 +351,15 @@ the sensor silent (no `unicam` interrupts, "Camera frontend has timed out").
 A raw capture with the driver stopped got frames at once and the driver
 streamed after it. The ROS camera bridge does not pick a restarted driver up
 by itself, so the driver alone leaves the ROS image topic empty. The picture
-is back about 30 seconds after a freeze. Why the driver freezes is not known.
+is back 40 to 60 seconds after a freeze: the bridge needs about 20 seconds to
+start. A driver that freezes again is recovered from 20 seconds after the last
+recovery ended. Why the driver freezes is not known.
 
-The 8091 page marks a picture older than 2 seconds "CAMERA STOPPED", adds
-"NO CAMERA" to the flight line, and drops READY.
+The 8091 page dims a picture older than 2 seconds and writes "CAMERA STOPPED"
+across its middle, adds "NO CAMERA" to the flight line, and drops READY. The
+notice is in the middle because the Mission Control camera block crops the top
+and bottom of the tall picture; a notice in the top band was cut off there,
+and the block looked frozen with no reason given.
 
 Before each recovery the guard saves `~/birdie-guard/stall-HHMMSS.txt`: what
 every thread of the driver was waiting on (kernel stacks, and Python stacks
@@ -364,8 +369,15 @@ the last driver and kernel log lines.
 Two of the three unprompted freezes on 2026-12-03 (16:12 and 16:29 UTC) came
 within seconds of the drone being picked up or set down: the IMU shows 1.4
 to 3.3 rad/s and jolts of 5 to 14 m/s2 just before each. The third (15:45)
-came with the drone still. It did not freeze while it sat untouched. After
-moving the drone, wait for READY on the page before arming.
+came with the drone still. It did not freeze while it sat untouched.
+
+Carrying the drone to the cage at 17:00 UTC froze it three times in a row.
+It was picked up at 17:00:03 and the picture stopped at 17:00:45. The two
+drivers the guard started while it was still being carried each froze within
+seconds, and the picture came back at 17:03:42, a minute after it was set
+down. The receiver counted 160 interrupts a second through each freeze, the
+same as when it works, so the sensor was still sending frames. After moving
+the drone, wait for READY on the page before arming.
 
 A frontend timeout with `Detected resolution: 0x0` in
 `v4l2-ctl -d /dev/video0 --log-status` is a different fault. The sensor is not
