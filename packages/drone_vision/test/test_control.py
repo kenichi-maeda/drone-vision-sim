@@ -167,10 +167,18 @@ def test_birdie_fast_climb_slews_down_and_stays_above_the_descent():
 
 def test_birdie_feedforward_eases_down_when_it_stays_high():
     alt = BirdieAltitude(0.50, 0.06)
-    alt.step(0.80, 0.05)
-    for _ in range(40):
-        alt.step(0.80, 0.05)
+    for i in range(41):
+        alt.step(0.80 + 0.001 * (i % 2), 0.05)
     assert alt.k == pytest.approx(0.44)
+
+
+def test_birdie_missing_height_holds_the_learned_thrust():
+    alt = BirdieAltitude(0.50, 0.06)
+    for i in range(40):
+        alt.step(0.80 + 0.001 * (i % 2), 0.05)
+    thrust = alt.step(None, 0.05)
+    assert thrust == pytest.approx(alt.k)
+    assert thrust < 0.46
 
 
 DT = 0.05
@@ -205,7 +213,7 @@ def test_duck_eight_seconds_above_ten_centimeters_starts_the_circle():
         assert mission.step(DT, 0.20, 0.3) == ("hover", None, 0.0, 0.0)
     for _ in range(10):
         out = mission.step(DT, 0.20, 0.3)
-    assert out[0] == "circle" and out[2] == pytest.approx(0.18) and out[3] == 0.0
+    assert out[0] == "circle" and out[2] == pytest.approx(0.45) and out[3] == 0.0
 
 
 def test_duck_hover_needs_more_than_ten_centimeters():
@@ -277,7 +285,7 @@ def test_duck_positive_error_gives_negative_yaw_rate():
 def test_duck_code_four_is_not_a_lock():
     mission = circling()
     out = mission.step(DT, 0.20, 0.3, duck(0.0, 4))
-    assert out[0] == "circle" and out[2] == pytest.approx(0.18)
+    assert out[0] == "circle" and out[2] == pytest.approx(0.45)
     out, _ = follow(mission, 0.3, duck(0.0, 4))
     assert out[0] == "land" and mission.best_heading is None
 
@@ -296,33 +304,72 @@ def test_duck_code_three_lands_after_the_hover_only():
     assert mission.step(DT, 0.20, 0.3)[0] == "land"
 
 
-def test_duck_approach_asks_for_forward_speed_and_still_yaws():
+def test_duck_approach_holds_heading_and_creeps_forward():
     mission = circling()
     yaw = 0.3
     for _ in range(12):
         out = mission.step(DT, 0.20, yaw, duck(-0.10, 1))
         yaw = out[1]
     assert out[0] == "approach"
-    assert out[3] == pytest.approx(0.15) and out[2] == pytest.approx(0.08)
+    assert out[3] == pytest.approx(0.15) and out[2] == pytest.approx(0.0)
     out = mission.step(DT, 0.20, yaw, duck(0.50, 2))
     assert out == ("center", pytest.approx(yaw - 0.18 * DT), pytest.approx(-0.18), 0.0)
     assert mission.step(DT, 0.20, yaw, duck(0.05, 3))[0] == "land"
 
 
-def test_duck_turns_back_to_the_best_heading_after_the_circle():
+def test_duck_lock_outside_the_center_stops_the_circle_at_once():
+    for code in (1, 2):
+        mission = circling()
+        out = mission.step(DT, 0.20, 0.3, duck(-0.26, code))
+        assert out[0] == "center" and out[2] == pytest.approx(0.18) and out[3] == 0.0
+        assert not mission.scan_done
+
+
+def test_duck_lost_lock_never_circles_again():
+    for lost in (None, duck(0.85, 4), duck(0.0, 0)):
+        mission = circling()
+        yaw = 0.3
+        for _ in range(4):
+            yaw = mission.step(DT, 0.20, yaw, duck(0.50, 1))[1]
+        turned = mission.turned
+        for _ in range(3000):
+            out = mission.step(DT, 0.20, yaw, lost)
+            yaw = out[1]
+            assert out[0] in ("return", "center")
+            assert abs(out[2]) <= 0.18 + 1e-9 and out[3] == 0.0
+        assert abs(mission.turned - turned) < 0.5 and mission.reason == ""
+
+
+def test_duck_turns_back_to_the_best_heading_when_the_lock_drops():
     mission = circling()
-    yaw = 0.3
-    for tick in range(3000):
-        sample = duck(0.50, 1) if 100 <= tick < 104 else None
-        out = mission.step(DT, 0.20, yaw, sample)
-        if out[0] != "circle":
-            break
-        yaw = out[1]
+    yaw = mission.step(DT, 0.20, 0.3, duck(0.50, 1))[1]
     best = mission.best_heading
-    assert out[0] == "return" and out[2] == pytest.approx(0.18)
-    out, yaw = follow(mission, yaw, leave="return")
+    for _ in range(40):
+        out = mission.step(DT, 0.20, yaw, duck(0.60, 2))
+        yaw = out[1]
+        assert out[0] == "center"
+    assert mission.best_heading == best
+    out = mission.step(DT, 0.20, yaw)
+    assert out[0] == "return" and out[2] == pytest.approx(0.18) and out[3] == 0.0
+    out, yaw = follow(mission, out[1], leave="return")
     assert out[0] == "center" and out[2] == 0.0
     assert abs(wrap(best - yaw)) <= DuckMission.RETURN_STOP_RAD
+
+
+def test_duck_old_lock_stays_on_the_circle_and_lands():
+    mission = circling()
+    out = mission.step(DT, 0.20, 0.3, duck(-0.26, 1), duck_age=0.9)
+    assert out[0] == "circle" and out[2] == pytest.approx(0.45)
+    out, _ = follow(mission, 0.3)
+    assert out[0] == "land" and mission.reason == "full circle and no duck"
+
+
+def test_duck_lock_at_the_end_of_the_hover_centers():
+    mission = DuckMission()
+    for _ in range(170):
+        out = mission.step(DT, 0.20, 0.3, duck(-0.26, 1))
+        assert out[0] in ("hover", "center")
+    assert out[0] == "center" and out[2] == pytest.approx(0.18)
 
 
 def test_duck_height_dip_pauses_the_turn_and_keeps_the_hover_time():

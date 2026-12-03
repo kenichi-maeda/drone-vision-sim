@@ -92,8 +92,8 @@ Stop `scripts/birdie_flight.py` first. The two scripts both publish attitude, so
 1. streams attitude and thrust;
 2. switches to OFFBOARD after 1.2 s;
 3. holds with the same altitude governor, and tilts against the camera velocity;
-4. after the height has stayed above 0.10 m for 8 seconds, turns once at 0.18 rad/s to find the rubber duck;
-5. faces the duck and creeps forward at 0.15 m/s, then lowers thrust to 0.34 when the duck is too close, when the full turn finds nothing, or at 120 seconds.
+4. after the height has stayed above 0.10 m for 8 seconds, turns once at 0.45 rad/s until the rubber duck is in frame;
+5. faces the duck and creeps forward at 0.15 m/s without yawing while it stays centered, then lowers thrust to 0.34 when the duck is too close, when the full turn finds nothing, or at 120 seconds.
 
 The duck lock comes from the 8091 page on `/drone_vision/yolo_detection`. A sample older than 0.8 seconds is ignored. While the camera flow is missing, the tilt stays level for that sample and the velocity integral is kept. Only the altitude PID runs. After Space, the script stays running, returns to STABILIZED, and waits for another arm. It does not do that while the heartbeat status is 8.
 
@@ -108,4 +108,4 @@ Limits:
 Space in Mission Control disarms. Do not stop the script with Ctrl-C in the air: losing setpoints in OFFBOARD
 triggers PX4's failsafe.
 
-The altitude gains for birdie are in `z_pid_birdie.yaml`. K is 0.50 and Kp is 0.06. The hold aims at 0.30 m. Thrust stays between 42 and 50 percent at every height. The brake is 0.08 on a climb and on a fall, and the command slews at 1.0 per second. K stays 0.50 when the height is missing, and walks down toward 0.44 while a calm hover is above 0.30 m. 34 percent is only the descent.
+The altitude gains for birdie are in `z_pid_birdie.yaml`. K is 0.50 and Kp is 0.06. The hold aims at 0.30 m. Thrust stays between 42 and 50 percent at every height. The brake is 0.08 on a climb and on a fall, and the command slews at 1.0 per second. A missing height holds the learned thrust and creeps back toward 50 percent only while the reading stays gone. K walks down toward 0.44 while a calm hover is above 0.30 m. 34 percent is only the descent. A lock stops the search, and a later miss does not start another turn. While the duck is centered, the approach creeps forward without yawing.

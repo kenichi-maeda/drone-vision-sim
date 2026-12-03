@@ -134,6 +134,15 @@ rect_cy = 320.0
 state_lock = threading.Lock()
 flight_lock = threading.Lock()
 flight_msg = None
+flight_state = {
+    "armed": None,
+    "mode": None,
+    "status": None,
+    "voltage": None,
+    "percent": None,
+    "height": None,
+    "seen": {},
+}
 DUCK_CLASS_ID = 32.0
 latest_jpeg = None
 latest_bgr = None
@@ -332,6 +341,139 @@ def latest_socket_message(ws):
     return raw
 
 
+def note_flight(key, **fields):
+    with state_lock:
+        flight_state.update(fields)
+        flight_state["seen"][key] = time.time()
+
+
+def flight_snapshot():
+    """One line for the page: arm, mode, heartbeat, pack, and height."""
+    now = time.time()
+    with state_lock:
+        data = {key: flight_state.get(key) for key in ("armed", "mode", "status", "voltage", "percent", "height")}
+        seen = dict(flight_state["seen"])
+
+    def fresh(key, limit):
+        stamp = seen.get(key)
+        return stamp is not None and now - stamp <= limit
+
+    armed = data["armed"] if fresh("state", 3.0) else None
+    mode = data["mode"] if fresh("state", 3.0) else None
+    status = data["status"] if fresh("state", 3.0) else None
+    voltage = data["voltage"] if fresh("battery", 5.0) else None
+    percent = data["percent"] if fresh("battery", 5.0) else None
+    height = data["height"] if fresh("height", 2.0) else None
+    ready = armed is False and mode == "STABILIZED" and status == 3 and voltage is not None and height is not None
+    if armed is False:
+        arm_text = "DISARMED"
+    elif armed is True:
+        arm_text = "ARMED"
+    else:
+        arm_text = "arm --"
+    if voltage is None:
+        battery_text = "battery --"
+    elif percent is None:
+        battery_text = f"{voltage:.2f} V"
+    else:
+        battery_text = f"{voltage:.2f} V, {percent:.0f}%"
+    line = "  ".join((
+        arm_text,
+        mode or "mode --",
+        f"status {status}" if status is not None else "status --",
+        battery_text,
+        f"height {height:.2f} m" if height is not None else "height --",
+    ))
+    return {
+        "ready": ready,
+        "line": line,
+        "armed": armed,
+        "mode": mode,
+        "status": status,
+        "voltage": None if voltage is None else round(voltage, 2),
+        "percent": None if percent is None else round(percent),
+        "height": None if height is None else round(height, 2),
+    }
+
+
+def paint_flight(view):
+    info = flight_snapshot()
+    width = view.shape[1]
+    cv2.rectangle(view, (0, 0), (width, 58), (16, 16, 16), -1)
+    if info["status"] == 8:
+        color = (40, 40, 220)
+    elif info["ready"]:
+        color = (120, 210, 140)
+    elif info["armed"]:
+        color = (40, 170, 255)
+    else:
+        color = (180, 180, 180)
+    parts = info["line"].split("  ")
+    line1 = "  ".join(parts[:3])
+    line2 = "  ".join(parts[3:])
+    if info["ready"]:
+        line1 = "READY  " + line1
+    cv2.putText(view, line1, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+    cv2.putText(view, line2, (8, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+    return info
+
+
+def flight_status_loop():
+    """Second rosbridge connection. The camera socket stays on the image only."""
+    topics = ("/mavros/state", "/mavros/battery", "/birdie/altitude_node/altitude")
+    while True:
+        ws = None
+        try:
+            ws = create_connection(BRIDGE, timeout=8)
+            ws.settimeout(8)
+            for topic in topics:
+                ws.send(json.dumps({
+                    "op": "subscribe",
+                    "topic": topic,
+                    "queue_length": 1,
+                    "throttle_rate": 200,
+                }))
+            print("flight status subscribed", flush=True)
+            while True:
+                raw = ws.recv()
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", "replace")
+                msg = json.loads(raw)
+                if msg.get("op") != "publish":
+                    continue
+                topic = msg.get("topic")
+                body = msg.get("msg") or {}
+                if topic == "/mavros/state":
+                    note_flight(
+                        "state",
+                        armed=bool(body.get("armed")),
+                        mode=body.get("mode") or None,
+                        status=body.get("system_status"),
+                    )
+                elif topic == "/mavros/battery":
+                    voltage = body.get("voltage")
+                    percent = body.get("percentage")
+                    if not isinstance(voltage, (int, float)) or voltage <= 0:
+                        continue
+                    shown = None
+                    if isinstance(percent, (int, float)) and percent >= 0:
+                        shown = percent * 100.0 if percent <= 1 else percent
+                    note_flight("battery", voltage=float(voltage), percent=shown)
+                elif topic == "/birdie/altitude_node/altitude":
+                    height = body.get("range")
+                    if isinstance(height, (int, float)) and height >= 0:
+                        note_flight("height", height=float(height))
+        except Exception as exc:
+            print("flight status reconnect:", exc, flush=True)
+            time.sleep(1)
+        finally:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+
 def camera_loop():
     global latest_jpeg, latest_bgr, annotated_jpeg, camera_ok, camera_fps, frame_id
     while True:
@@ -356,7 +498,10 @@ def camera_loop():
                 try:
                     raw = latest_socket_message(ws)
                 except WebSocketTimeoutException:
-                    raise TimeoutError("camera stream stalled")
+                    with state_lock:
+                        camera_ok = False
+                    print("camera idle, keeping the subscription", flush=True)
+                    continue
                 if isinstance(raw, bytes):
                     raw = raw.decode("utf-8", "replace")
                 msg = json.loads(raw)
@@ -386,6 +531,7 @@ def camera_loop():
                     wanted = target_name
                 view = clean.copy()
                 paint_detections(view, overlay, wanted)
+                paint_flight(view)
                 ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
                 prepare_ms = (time.perf_counter() - started) * 1000.0
                 window_count += 1
@@ -956,6 +1102,7 @@ PAGE = """<!doctype html>
   input { flex: 1; }
   ul { padding-left: 18px; }
   .hit { color: #86e29b; }
+  .armed { color: #ffb020; }
   .muted { color: #9aa0a6; }
   @media (max-width: 800px) {
     main { grid-template-columns: 1fr; }
@@ -975,6 +1122,7 @@ PAGE = """<!doctype html>
       <input id="target" name="target" placeholder="rubber duck or doll" autocomplete="off">
       <button>Find</button>
     </form>
+    <p id="flight" class="muted">Waiting for the flight controller.</p>
     <p id="summary" class="muted">Waiting for the camera.</p>
     <p id="position" class="hit"></p>
     <ul id="list"></ul>
@@ -999,6 +1147,7 @@ async function showLatest() {
 }
 showLatest();
 const summary = document.getElementById("summary");
+const flight = document.getElementById("flight");
 const position = document.getElementById("position");
 const primaries = document.getElementById("primaries");
 const list = document.getElementById("list");
@@ -1029,6 +1178,9 @@ async function tick() {
   if (document.activeElement !== input) input.value = status.target;
   summary.textContent = status.summary;
   summary.className = status.matched ? "hit" : "muted";
+  const craft = status.flight || {};
+  flight.textContent = craft.line || "Waiting for the flight controller.";
+  flight.className = craft.ready ? "hit" : (craft.armed ? "armed" : "muted");
   position.textContent = status.target_relative ? place(status.target_relative) : "";
   primaries.replaceChildren();
   for (const item of status.primaries || []) {
@@ -1210,6 +1362,7 @@ def snapshot():
         "camera_fps": round(cam_fps, 1),
         "fps": round(fps, 1),
         "summary": summary,
+        "flight": flight_snapshot(),
         "classes": scene,
         "primaries": primaries,
         "target_relative": target_relative,
@@ -1219,6 +1372,7 @@ def snapshot():
 
 def main():
     threading.Thread(target=camera_loop, daemon=True).start()
+    threading.Thread(target=flight_status_loop, daemon=True).start()
     threading.Thread(target=infer_loop, daemon=True).start()
     threading.Thread(target=flight_publish_loop, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)

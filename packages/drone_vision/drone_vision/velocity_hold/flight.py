@@ -235,7 +235,17 @@ class VelocityHoldNode(Node):
         return self.h_f
 
     def on_image(self, msg):
-        """Run flow on a camera frame."""
+        """Run flow on a camera frame.
+
+        The floor mask is built once, on the first frame, and that frame is not
+        tracked. Building it on the first airborne frame blocked the thrust
+        commands for more than a second and PX4 dropped the motors.
+        """
+        if self.flow is None:
+            gray = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if gray is not None:
+                self.start_flow(*gray.shape[::-1])
+            return
         height = self.height()
         if height is None or (self.fly and self.phase != "script"):
             return  # flow only while flying, to keep CPU free
@@ -245,8 +255,8 @@ class VelocityHoldNode(Node):
         self.last_frame = now
 
         gray = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_GRAYSCALE)
-        if self.flow is None:
-            self.start_flow(*gray.shape[::-1])
+        if gray is None:
+            return
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         result = self.flow.update(gray, stamp, height, self.roll, self.pitch)
         self.result, self.result_time = result, now

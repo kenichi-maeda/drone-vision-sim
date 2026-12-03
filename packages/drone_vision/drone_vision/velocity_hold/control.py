@@ -100,6 +100,8 @@ class BirdieAltitude:
     SLEW_UP = 1.0
     ADAPT = 0.08
     K_MIN = 0.44
+    # While the height is missing, creep back toward the takeoff thrust.
+    BLIND_RISE = 0.02
 
     def __init__(self, k, kp):
         self.k0 = float(k)
@@ -115,16 +117,28 @@ class BirdieAltitude:
         self.k = self.k0
         self.cmd = None
         self.prev = None
+        self.seen = None
+        self.gap = 0.0
 
     def step(self, height, dt):
-        """Thrust for the hold. height None keeps the takeoff thrust."""
+        """Thrust for the hold. A new height uses the 42 to 50 percent law.
+
+        A missing or repeated height holds the learned thrust. A second with
+        no reading creeps that thrust back toward 50 percent. The first
+        takeoff is still 50 percent, because nothing has been learned yet.
+        """
         floor = self.FLOOR
-        if height is None:
-            target = self.CEILING
+        if height is None or height == self.seen:
+            if height is None:
+                self.k = min(self.k0, self.k + self.BLIND_RISE * max(dt, 0.0))
+            self.gap += max(dt, 0.0)
+            target = self.k
         else:
-            climb = 0.0 if self.prev is None or dt <= 0 else (height - self.prev) / dt
+            span = dt + self.gap
+            climb = 0.0 if self.prev is None or span <= 0 else (height - self.prev) / span
             climb = max(-self.CLIMB_CAP, min(self.CLIMB_CAP, climb))
-            self.prev = height
+            self.prev = self.seen = height
+            self.gap = 0.0
             if abs(climb) < 0.15 and dt > 0:
                 self.k += self.ADAPT * (self.HOLD_M - height) * dt
                 self.k = min(self.k0, max(self.K_MIN, self.k))
@@ -148,9 +162,9 @@ def wrap(angle):
 
 
 class DuckMission:
-    """Birdie search: still hover, one slow circle, face the duck, creep in, land.
+    """Birdie search: still hover, one circle, face the duck, creep in, land.
 
-    Decides heading and forward speed only. Thrust stays with BirdieAltitude,
+    A code 1 or 2 lock stops the circle. Thrust stays with BirdieAltitude,
     and tilt stays with VelocityHold. Positive yaw rate turns left.
     """
 
@@ -158,7 +172,7 @@ class DuckMission:
     HOVER_S = 8.0
     LOST_RESET_S = 1.0
     DIP_S = 0.4
-    SCAN_RATE = 0.18
+    SCAN_RATE = 0.45
     MAX_YAW_RATE = 0.18
     YAW_GAIN = 0.8
     FULL_TURN = tau
@@ -237,15 +251,15 @@ class DuckMission:
                 self.scan_done = True
             else:
                 self.dwell = None
-                if self.turned < self.FULL_TURN:
-                    return self._fly("circle", self.SCAN_RATE, 0.0, dt, yaw)
-                self.scan_done = True
+                # The fast circle runs only until the first code 1 or 2 lock.
                 if self.best_heading is None:
+                    if self.turned < self.FULL_TURN:
+                        return self._fly("circle", self.SCAN_RATE, 0.0, dt, yaw)
                     return self._land("full circle and no duck")
 
         if centered:
             self.best_heading = yaw
-            return self._fly("approach", toward, self.APPROACH_MPS, dt, yaw)
+            return self._fly("approach", 0.0, self.APPROACH_MPS, dt, yaw)
         if lock:
             return self._fly("center", toward, 0.0, dt, yaw)
         remain = wrap(self.best_heading - yaw)
