@@ -17,6 +17,10 @@
 # seconds of starting. A new driver publishes 5 to 16 s after it starts and is
 # about 12 s old when a recovery ends, so it is checked again from 20 s after
 # that. Waiting 45 s only left the picture dark for longer.
+#
+# Every docker call has a time limit. On the 18:20 boot of 2026-12-03 the guard
+# asked docker for the driver's pid before dockerd was up. That call never
+# returned, and the guard did nothing for three minutes until it was killed.
 
 KEY_URL="http://localhost:11411/data/hil/connection/"
 LOG="${BIRDIE_GUARD_LOG:-$HOME/birdie-guard/guard.log}"
@@ -57,7 +61,7 @@ save_stall() {
         echo "== python stacks =="
         [ -x /tmp/pyspy/bin/py-spy ] && sudo -n timeout 10 /tmp/pyspy/bin/py-spy dump --pid "$1"
         echo "== driver log =="
-        docker logs --tail 12 driver-camera 2>&1 | tr -d '\000'
+        timeout 10 docker logs --tail 12 driver-camera 2>&1 | tr -d '\000'
         echo "== kernel log =="
         dmesg | tail -n 12
     } > "$out" 2>&1
@@ -66,7 +70,7 @@ save_stall() {
 
 recover_camera() {
     # A frozen driver does not answer the stop signal, so do not wait long for it.
-    docker stop -t 2 driver-camera > /dev/null 2>&1
+    timeout 20 docker stop -t 2 driver-camera > /dev/null 2>&1
     for try in 1 2 3; do
         before=$(frames_seen)
         sudo -n timeout 5 v4l2-ctl -d /dev/video0 \
@@ -76,9 +80,9 @@ recover_camera() {
         echo "$(date -Is) raw capture $try: $((after - before)) receiver interrupts" >> "$LOG"
         [ $((after - before)) -gt 0 ] && break
     done
-    docker start driver-camera > /dev/null 2>&1
+    timeout 30 docker start driver-camera > /dev/null 2>&1
     sleep 8
-    docker restart -t 3 ros2-camera > /dev/null 2>&1
+    timeout 30 docker restart -t 3 ros2-camera > /dev/null 2>&1
     echo "$(date -Is) driver-camera and ros2-camera restarted" >> "$LOG"
 }
 
@@ -95,7 +99,7 @@ while true; do
 
     tick=$((tick + 1))
     if [ $((tick % DRIVER_CHECK_EVERY)) -eq 0 ]; then
-        pid=$(docker inspect -f '{{.State.Pid}}' driver-camera 2>/dev/null)
+        pid=$(timeout 5 docker inspect -f '{{.State.Pid}}' driver-camera 2>/dev/null)
         ticks=""
         if [ -n "$pid" ] && [ "$pid" != "0" ]; then
             ticks=$(awk '{print $14 + $15}' "/proc/$pid/stat" 2>/dev/null)
