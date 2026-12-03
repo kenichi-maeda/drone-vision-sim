@@ -74,8 +74,7 @@ dts fleet discover --type duckiedrone
 ssh duckie@ROBOT_IP hostname
 ```
 
-SSH user is `duckie`. The password is the one set when the SD card was
-initialized. It is not in this repository. `hostname` must print `birdie`.
+SSH user is `duckie`. The password is `birdie12`. `hostname` must print `birdie`.
 
 ### 2. Duckietown stack on the Pi
 

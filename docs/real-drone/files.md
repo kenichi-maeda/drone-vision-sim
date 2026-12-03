@@ -101,7 +101,6 @@ change to the Pi:
 ## Not in git
 
 - `yolo-dashboard/yoloe-11s-seg.pt`, the page's detector weight.
-- The duckie SSH password.
 - `/tmp` on the Pi: the copied package, the logs, and `hold.jsonl`. Copy the
   package again after a container is recreated.
 - `~/birdie-guard/` on the Pi. It is a copy of `scripts/birdie_guard.sh`,

@@ -22,8 +22,8 @@ branch for the physical drone is `real-drone`.
 - The address moves with DHCP. On this day it was `128.148.140.50`.
   `birdie.local` does not resolve on RLAB. A laptop hosts file that maps
   `birdie.local` to `127.0.0.1` points at that laptop.
-- SSH user is `duckie`. The password is the one from the SD-card setup. It
-  is not in this repository. `hostname` over SSH must print `birdie`.
+- SSH user is `duckie`. The password is `birdie12`. `hostname` over SSH
+  must print `birdie`.
 - Flight controller: Diatone Mamba F405 MK2 on USB `/dev/ttyACM0`. PX4 tag
   `dd24-mamba-f405-mk2-v1.15.4-1`. The board has no barometer, no
   magnetometer, no GPS, and no current sensor. PX4 has no local position
