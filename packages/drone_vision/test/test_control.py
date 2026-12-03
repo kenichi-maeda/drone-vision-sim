@@ -2,7 +2,7 @@ from math import tau
 from pathlib import Path
 
 import pytest
-from drone_vision.velocity_hold.control import BirdieAltitude, DuckMission, PID, VelocityHold, wrap
+from drone_vision.velocity_hold.control import BirdieAltitude, DuckMission, PID, VelocityHold, VoltageScale, wrap
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 
@@ -417,3 +417,43 @@ def test_approach_speed_error_leans_forward_and_brakes_above_the_target():
     hold.reset()
     _, pitch = hold.step(0.30 - DuckMission.APPROACH_MPS, 0.0, DT)
     assert pitch < 0.0
+
+
+def test_pack_scale_is_one_before_any_reading():
+    assert VoltageScale().scale == 1.0
+
+
+def test_pack_scale_lifts_a_sagging_pack_and_eases_a_full_one():
+    low, full = VoltageScale(), VoltageScale()
+    low.add(14.1, 0.0)
+    full.add(16.4, 0.0)
+    assert low.scale == pytest.approx(15.6 / 14.1)
+    assert 0.50 * low.scale < 0.56
+    assert full.scale == pytest.approx(15.6 / 16.4)
+
+
+def test_pack_scale_stays_inside_its_limits():
+    pack = VoltageScale()
+    pack.add(12.5, 0.0)
+    assert pack.scale == VoltageScale.HIGH
+    pack = VoltageScale()
+    pack.add(17.0, 0.0)
+    assert pack.scale == VoltageScale.LOW
+
+
+def test_pack_scale_ignores_a_reading_that_is_not_a_pack_voltage():
+    pack = VoltageScale()
+    pack.add(15.0, 0.0)
+    pack.add(0.0, 1.0)
+    pack.add(65.5, 2.0)
+    assert pack.volts == 15.0
+
+
+def test_pack_scale_follows_a_sag_smoothly():
+    pack = VoltageScale()
+    pack.add(16.0, 0.0)
+    pack.add(14.0, 0.2)
+    assert 14.0 < pack.volts < 16.0
+    for step in range(2, 30):
+        pack.add(14.0, 0.2 * step)
+    assert pack.volts == pytest.approx(14.0, abs=0.01)

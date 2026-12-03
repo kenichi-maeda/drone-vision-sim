@@ -21,7 +21,7 @@ from time import monotonic
 import cv2
 import numpy as np
 import rclpy
-from mavros_msgs.msg import AttitudeTarget, Mavlink, State
+from mavros_msgs.msg import AttitudeTarget, Mavlink, State, SysStatus
 from mavros_msgs.srv import CommandBool, SetMode
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import SetParameters
@@ -31,7 +31,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage, Imu, Range
 from std_msgs.msg import Float32MultiArray
 
-from drone_vision.velocity_hold.control import BirdieAltitude, DuckMission, PID, VelocityHold
+from drone_vision.velocity_hold.control import BirdieAltitude, DuckMission, PID, VelocityHold, VoltageScale
 from drone_vision.velocity_hold.flow import (
     CALIB_HEIGHT,
     CALIB_WIDTH,
@@ -72,7 +72,9 @@ PLATFORMS = {
         "range_topic": f"/{ROBOT}/altitude_node/altitude",
         "tilt_deg": 60.0,              # DD24-B spec
         "z_pid": "z_pid_birdie.yaml",
-        "thrust": (0.34, 0.50),        # 50 percent lifted; more than that has hit the cage
+        # The law stays inside 42 to 50 percent. The pack-voltage scale can lift a
+        # sagging pack above that, and never past 56 percent.
+        "thrust": (0.34, 0.56),
         "max_tilt": 0.05,
         "timeout_s": 120.0,
         # Altitude governor runs the whole mission. The duck search only changes
@@ -151,6 +153,9 @@ class VelocityHoldNode(Node):
         low, high = self.cfg["thrust"]
         self.altitude = PID.from_yaml(CONFIG / self.cfg["z_pid"], out_min=low, out_max=high)
         self.alt_law = None if self.sim else BirdieAltitude.from_yaml(CONFIG / self.cfg["z_pid"])
+        self.pack = VoltageScale()
+        if not self.sim:
+            self.create_subscription(SysStatus, "/mavros/sys_status", self.on_pack, 10)
         self.hold = VelocityHold.from_yaml(CONFIG / "velocity_pid.yaml", max_tilt=self.cfg["max_tilt"])
         self.mission = None if self.sim else DuckMission()
         self.mission_phase = "hover"
@@ -214,6 +219,12 @@ class VelocityHoldNode(Node):
         # that step became a derivative spike and the thrust slammed to 34 percent.
         max_step = 2.0 * dt
         self.h_f += delta if abs(delta) <= max_step else copysign(max_step, delta)
+
+    def on_pack(self, msg):
+        first = self.pack.volts is None
+        self.pack.add(msg.voltage_battery / 1000.0, monotonic())
+        if first and self.pack.volts is not None:
+            self.log(f"pack {self.pack.volts:.2f} V, thrust scale {self.pack.scale:.2f}")
 
     def on_duck(self, msg):
         """Latest duck lock from the camera page."""
@@ -428,7 +439,7 @@ class VelocityHoldNode(Node):
             raw = 0.0 if self.range_m is None else self.range_m
             feed = ""
             if self.alt_law is not None:
-                feed = f", feedforward {self.alt_law.k:.2f}"
+                feed = f", feedforward {self.alt_law.k:.2f}, pack {self.pack.volts or 0:.1f} V x{self.pack.scale:.2f}"
             label = f"step {self.step}"
             if self.mission is not None:
                 mission = self.mission
@@ -479,8 +490,9 @@ class VelocityHoldNode(Node):
         """Attitude at the held heading; thrust from the altitude PID (hover guess K without height)."""
         if thrust is None:
             if self.alt_law is not None:
-                # Birdie: 42 to 50 percent at every height. 34 percent is the descent.
-                thrust = self.alt_law.step(height, dt)
+                # Birdie: 42 to 50 percent at every height, scaled for the pack voltage.
+                # 34 percent is the descent.
+                thrust = self.alt_law.step(height, dt) * self.pack.scale
             elif height is None:
                 thrust = self.altitude._k
             else:

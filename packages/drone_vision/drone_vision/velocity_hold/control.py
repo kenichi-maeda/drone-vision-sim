@@ -1,6 +1,6 @@
 """LX PID (same as the Duckietown altitude LX) and the velocity hold built from it."""
 
-from math import atan2, cos, sin, tau
+from math import atan2, cos, exp, sin, tau
 from pathlib import Path
 
 import numpy as np
@@ -159,6 +159,46 @@ class BirdieAltitude:
 def wrap(angle):
     """The same angle between -pi and pi."""
     return atan2(sin(angle), cos(angle))
+
+
+class VoltageScale:
+    """Thrust multiplier that keeps the lift of one command the same as the pack sags.
+
+    Motor speed follows command times pack voltage, so the command is scaled
+    by REF_V over the filtered voltage. On 2026-12-03 a pack that rested at
+    15.9 V fell to 14.1 V in the hover and 50 percent let the drone sink to
+    0.13 m, while the same 50 percent on a fuller pack climbed to 0.75 m.
+    The scale stays between LOW and HIGH. With no reading yet it is 1, and a
+    reading that stops keeps its last value, so the thrust never steps.
+    """
+
+    REF_V = 15.6
+    LOW = 0.94
+    HIGH = 1.12
+    TAU_S = 0.5
+    MIN_V = 12.0
+    MAX_V = 17.2
+
+    def __init__(self):
+        self.volts = None
+        self.time = None
+
+    def add(self, volts, now):
+        """Take one pack voltage reading at time now (seconds)."""
+        if not self.MIN_V <= volts <= self.MAX_V:
+            return
+        if self.volts is None:
+            self.volts = float(volts)
+        else:
+            gain = 1.0 - exp(-max(now - self.time, 0.0) / self.TAU_S)
+            self.volts += gain * (volts - self.volts)
+        self.time = now
+
+    @property
+    def scale(self):
+        if self.volts is None:
+            return 1.0
+        return min(self.HIGH, max(self.LOW, self.REF_V / self.volts))
 
 
 class DuckMission:
