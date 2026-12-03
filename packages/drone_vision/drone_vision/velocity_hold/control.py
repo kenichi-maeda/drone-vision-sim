@@ -87,19 +87,30 @@ class BirdieAltitude:
     percent below 0.55 m made the next hop worse: the climb reached 0.60 m
     before the floor dropped to 36 percent in one sample. This law uses one
     floor, 42 percent, at every height, a small proportional gain, and the
-    same brake on a climb and on a fall. While the climb is calm, K walks
-    toward the height error. 34 percent is only the descent.
+    same brake on a climb and on a fall. 34 percent is only the descent.
+
+    Takeoff is still K, 50 percent. The two 2026-12-03 duck hops sat at that
+    50 percent for six samples in ten and still hung at 0.17 to 0.20 m, on the
+    ground cushion, so the hold needs slightly more than K on some packs. The
+    learned thrust may now reach K_MAX, and the brake and the proportional
+    term may reach CEILING. It learns only while the drone is not already
+    moving toward the hold height, so a slow takeoff climb does not wind it
+    up. The climb is smoothed and capped: one height step of 0.2 m read as
+    1 m/s, the brake took thrust to the floor, and the drone hit the ground.
     """
 
     HOLD_M = 0.30
     FLOOR = 0.42
-    CEILING = 0.50
+    CEILING = 0.53
+    K_MAX = 0.52
+    K_MIN = 0.44
     BRAKE = 0.08
-    CLIMB_CAP = 1.5
+    CLIMB_CAP = 0.6
+    CLIMB_TAU_S = 0.15
+    STILL = 0.03
     SLEW_DOWN = 1.0
     SLEW_UP = 1.0
     ADAPT = 0.08
-    K_MIN = 0.44
     # While the height is missing, creep back toward the takeoff thrust.
     BLIND_RISE = 0.02
 
@@ -119,40 +130,49 @@ class BirdieAltitude:
         self.prev = None
         self.seen = None
         self.gap = 0.0
+        self.climb = 0.0
+
+    def rebase(self):
+        """The next height is a new starting point, not a climb from the last one."""
+        self.prev = None
+        self.climb = 0.0
 
     def step(self, height, dt):
-        """Thrust for the hold. A new height uses the 42 to 50 percent law.
+        """Thrust for the hold. A new height uses the 42 to 53 percent law.
 
         A missing or repeated height holds the learned thrust. A second with
-        no reading creeps that thrust back toward 50 percent. The first
-        takeoff is still 50 percent, because nothing has been learned yet.
+        no reading creeps a low learned thrust back toward K. The first
+        takeoff is K, because nothing has been learned yet.
         """
-        floor = self.FLOOR
+        dt = max(dt, 0.0)
         if height is None or height == self.seen:
-            if height is None:
-                self.k = min(self.k0, self.k + self.BLIND_RISE * max(dt, 0.0))
-            self.gap += max(dt, 0.0)
+            if height is None and self.k < self.k0:
+                self.k = min(self.k0, self.k + self.BLIND_RISE * dt)
+            self.gap += dt
             target = self.k
         else:
             span = dt + self.gap
-            climb = 0.0 if self.prev is None or span <= 0 else (height - self.prev) / span
-            climb = max(-self.CLIMB_CAP, min(self.CLIMB_CAP, climb))
+            if self.prev is not None and span > 0:
+                raw = (height - self.prev) / span
+                raw = max(-self.CLIMB_CAP, min(self.CLIMB_CAP, raw))
+                self.climb += (1.0 - exp(-span / self.CLIMB_TAU_S)) * (raw - self.climb)
             self.prev = self.seen = height
             self.gap = 0.0
-            if abs(climb) < 0.15 and dt > 0:
-                self.k += self.ADAPT * (self.HOLD_M - height) * dt
-                self.k = min(self.k0, max(self.K_MIN, self.k))
-            damping = -self.BRAKE * climb
-            target = self.k + self.kp * (self.HOLD_M - height) + damping
-            target = min(self.CEILING, max(floor, target))
+            err = self.HOLD_M - height
+            arriving = self.climb * err > 0.0 and abs(self.climb) > self.STILL
+            if abs(self.climb) < 0.15 and not arriving:
+                self.k += self.ADAPT * err * dt
+                self.k = min(self.K_MAX, max(self.K_MIN, self.k))
+            target = self.k + self.kp * err - self.BRAKE * self.climb
+            target = min(self.CEILING, max(self.FLOOR, target))
 
         if self.cmd is None:
-            self.cmd = self.CEILING if height is None else target
+            self.cmd = min(self.CEILING, self.k0) if height is None else target
         delta = target - self.cmd
-        limit = (self.SLEW_UP if delta >= 0.0 else self.SLEW_DOWN) * max(dt, 0.0)
+        limit = (self.SLEW_UP if delta >= 0.0 else self.SLEW_DOWN) * dt
         if abs(delta) > limit:
             delta = limit if delta > 0.0 else -limit
-        self.cmd = min(self.CEILING, max(floor, self.cmd + delta))
+        self.cmd = min(self.CEILING, max(self.FLOOR, self.cmd + delta))
         return self.cmd
 
 
@@ -206,12 +226,17 @@ class VoltageScale:
 
 
 class DuckMission:
-    """Birdie search: still hover, one circle, face the duck, creep in, land.
+    """Birdie search: still hover, one circle, face the duck, creep in, stop, land.
 
     The circle starts once the height has stayed near the hold height for
     SETTLE_S. A hop that never settles still circles after HOVER_S in the air.
-    A code 1 or 2 lock stops the circle. Thrust stays with BirdieAltitude,
-    and tilt stays with VelocityHold. Positive yaw rate turns left.
+    Any lock (code 1, 2 or 3) stops the circle. Code 3 means the duck is at
+    the stopping distance: the drone faces it, holds still for STOP_S so the
+    forward speed is gone, and then lands. On 2026-12-03 the only landing
+    rule was a box 260 px tall, which a duck on the floor never reaches from
+    0.3 m up, so the drone flew into the duck. Thrust stays with
+    BirdieAltitude, and tilt stays with VelocityHold. Positive yaw rate
+    turns left.
     """
 
     FLYING_M = 0.10
@@ -230,6 +255,7 @@ class DuckMission:
     CENTER_S = 0.4
     RETURN_STOP_RAD = 0.20
     APPROACH_MPS = 0.15
+    STOP_S = 1.0
     DUCK_MAX_AGE_S = 0.8
     MAX_DT = 0.2
 
@@ -249,7 +275,9 @@ class DuckMission:
         self.scan_done = False
         self.best_error = None
         self.best_heading = None
+        self.stopped = 0.0
         self.code, self.error = 0, 0.0
+        self.center_y = self.box_h = 0.0  # where the duck is and how tall, for the trace
 
     def step(self, dt, height, yaw, duck=None, duck_age=0.0):
         """One tick. Returns (phase, yaw_cmd, yaw_rate, forward).
@@ -257,14 +285,22 @@ class DuckMission:
         height is the filtered height in metres, or None. yaw is the IMU yaw.
         duck is the nine detection fields, or None. duck_age is that sample's age.
         yaw_cmd is None during the still hover, so the caller keeps its heading.
-        forward is the speed target in m/s. Phase "land" means descend now.
+        forward is the speed target in m/s. Phase "stop" is a hover in place
+        before the landing. Phase "land" means descend now.
         """
         dt = min(max(dt, 0.0), self.MAX_DT)
         self.code, self.error = 0, 0.0
+        self.center_y = self.box_h = 0.0
         if duck is not None and len(duck) >= 9 and duck_age <= self.DUCK_MAX_AGE_S:
             self.code, self.error = int(round(duck[8])), float(duck[4])
+            self.center_y, self.box_h = float(duck[3]), float(duck[7])
         if self.phase == "land":
             return "land", self.yaw_cmd, 0.0, 0.0
+        if self.phase == "stop":
+            self.stopped += dt
+            if self.stopped >= self.STOP_S:
+                return self._land("duck is close")
+            return self._fly("stop", 0.0, 0.0, dt, yaw)
 
         airborne = height is not None and height > self.FLYING_M
         self.lost = 0.0 if airborne else self.lost + dt
@@ -288,9 +324,8 @@ class DuckMission:
             self.dwell = None
             return self._fly("pause", 0.0, 0.0, dt, yaw)
 
-        if self.code == 3:
-            return self._land("duck is close")
-        lock = self.code in (1, 2)
+        lock = self.code in (1, 2, 3)
+        close = self.code == 3
         centered = lock and abs(self.error) <= self.CENTER
         toward = max(-self.MAX_YAW_RATE, min(self.MAX_YAW_RATE, -self.error * self.YAW_GAIN))
 
@@ -304,7 +339,7 @@ class DuckMission:
                 self.scan_done = True
             else:
                 self.dwell = None
-                # The fast circle runs only until the first code 1 or 2 lock.
+                # The fast circle runs only until the first lock.
                 if self.best_heading is None:
                     if self.turned < self.FULL_TURN:
                         return self._fly("circle", self.SCAN_RATE, 0.0, dt, yaw)
@@ -312,6 +347,9 @@ class DuckMission:
 
         if centered:
             self.best_heading = yaw
+            if close:
+                self.stopped = 0.0
+                return self._fly("stop", 0.0, 0.0, dt, yaw)
             return self._fly("approach", 0.0, self.APPROACH_MPS, dt, yaw)
         if lock:
             return self._fly("center", toward, 0.0, dt, yaw)

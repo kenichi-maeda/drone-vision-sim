@@ -12,6 +12,7 @@ Needs OpenCV. Run with pytest, or directly: python3 test/test_flight_birdie.py
 import json
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 
@@ -168,9 +169,10 @@ JPEGS = floor_jpegs()
 class Rig:
     """One flight script with a hand-stepped clock and hand-fed sensors."""
 
-    def __init__(self):
+    def __init__(self, flow_thread=False):
         self.now = 1000.0
         flight.monotonic = lambda: self.now
+        flight.FLOW_THREAD = flow_thread  # off: the flow runs inside on_image, in step with the clock
         self.trace = Path(tempfile.mkdtemp()) / "hold.jsonl"
         flight.TRACE_FILE = str(self.trace)
         self.node = flight.VelocityHoldNode("birdie", True)
@@ -280,7 +282,13 @@ def test_whole_mission_settle_circle_lock_approach_land():
     rig.run(1.0, height=0.30, volts=14.8, duck=(0.05, 1))
     assert rig.node.hold_yaw == locked  # heading stays on the duck while it flies in
 
-    rig.run(0.2, height=0.30, volts=14.8, duck=(0.05, 3))
+    # Code 3: the duck is at the stopping distance. Hold still for a second, then come down.
+    sent = len(rig.setpoints)
+    rig.run(0.5, height=0.30, volts=14.8, duck=(0.05, 3))
+    assert rig.node.mission_phase == "stop" and rig.node.phase == "script"
+    assert rig.node.hold_yaw == locked
+    assert all(msg.thrust > 0.40 for msg in rig.setpoints[sent:])  # still holding height
+    rig.run(0.7, height=0.30, volts=14.8)  # the duck has left the picture; the stop still ends
     assert rig.node.phase == "descend"
     assert rig.logged("duck is close")
     assert rig.setpoints[-1].thrust == flight.PLATFORMS["birdie"]["thrust"][0]
@@ -296,20 +304,93 @@ def test_whole_mission_settle_circle_lock_approach_land():
     rows = [json.loads(line) for line in rig.trace.read_text().splitlines()]
     assert {"wait", "offboard", "script", "descend"} <= {row["phase"] for row in rows}
     assert any(row["mission"] == "approach" and row["duck"] == 1 for row in rows)
+    assert any(row["mission"] == "stop" and row["duck"] == 3 for row in rows)
+    flying = [row for row in rows if row["phase"] == "script"]
+    assert all(row["tick"] == 0.05 for row in flying)
+    assert {"flow_age", "accel_z", "jumps", "k", "climb", "duck_cy", "duck_h"} <= set(flying[0])
+    assert any(row["duck_h"] == 0.1 for row in flying)
 
 
 def test_sagging_pack_gets_more_thrust_and_never_more_than_the_cap():
     low_pack, full_pack = Rig(), Rig()
     low_pack.to_hover(volts=14.1)
     full_pack.to_hover(volts=16.4)
-    low_pack.run(2.0, height=0.12, volts=14.1)   # sinking, so the law is at its 50 percent
+    low_pack.run(2.0, height=0.12, volts=14.1)   # low, so the law asks for its hold thrust or more
     full_pack.run(2.0, height=0.12, volts=16.4)
     low, full = low_pack.setpoints[-1].thrust, full_pack.setpoints[-1].thrust
     assert 0.515 < low <= 0.56
-    assert full < 0.46
-    # The same lift on both packs: thrust times voltage is 7.35.
-    assert abs(low * 14.1 - 7.35) < 0.02
-    assert abs(full * 16.4 - 0.50 * 0.90 * 16.4) < 0.02
+    assert full < 0.48
+    # The law asks for the same thing on both packs, at or just above its 50 percent.
+    low_law, full_law = low / (14.7 / 14.1), full / 0.90
+    assert abs(low_law - full_law) < 0.002
+    assert 0.50 <= low_law <= 0.53
+    # So the sagging pack gets the lift of that command at 14.7 V.
+    assert abs(low * 14.1 - low_law * 14.7) < 0.01
+
+
+def test_a_height_reading_that_jumps_is_held_and_does_not_cut_the_thrust():
+    # 17:25:59 on 2026-12-03: 0.15 to 0.36 m in one sample cut the thrust to 42 percent.
+    rig = Rig()
+    rig.to_hover()
+    rig.run(1.0, height=0.30, volts=16.4)
+    steady = rig.setpoints[-1].thrust
+    sent = len(rig.setpoints)
+
+    rig.run(0.3, height=0.50, volts=16.4)  # shorter than JUMP_HOLD_S
+    assert rig.node.height() == 0.30
+    assert rig.node.jumps == 1
+    rig.run(0.3, height=0.30, volts=16.4)
+    assert rig.node.height() == 0.30
+    assert all(abs(msg.thrust - steady) < 0.005 for msg in rig.setpoints[sent:])
+
+    rig.run(0.6, height=0.12, volts=16.4)  # it stays, so it is the new height
+    assert rig.node.height() == 0.12
+    assert rig.node.jumps == 2
+    assert all(msg.thrust >= steady - 0.005 for msg in rig.setpoints[sent:])
+    assert rig.setpoints[-1].thrust > steady  # low now, so more thrust
+
+
+def test_a_real_climb_and_a_real_fall_pass_the_jump_check():
+    rig = Rig()
+    rig.to_hover()
+    height = 0.28
+    for step in [0.04] * 8 + [-0.05] * 10:  # 0.8 m/s up, then 1.0 m/s down
+        height += step
+        rig.run(0.05, height=height, volts=14.7)
+        assert rig.node.height() == height
+    assert rig.node.jumps == 0
+
+
+def test_the_first_reading_after_a_gap_is_taken_as_it_is():
+    rig = Rig()
+    rig.to_hover()
+    rig.run(1.5, volts=14.7)  # on the floor the altitude node sends nothing usable
+    assert rig.node.height() is None
+    rig.run(0.05, height=0.06, volts=14.7)
+    assert rig.node.height() == 0.06
+
+
+def test_flow_on_its_own_thread_reaches_the_controller():
+    rig = Rig(flow_thread=True)
+    rig.to_hover()
+    assert rig.node.flow_thread is not None and rig.node.flow_thread.is_alive()
+    assert rig.logged("flow runs on its own thread")
+    deadline = time.monotonic() + 10.0
+    while rig.node.frames < 2 and time.monotonic() < deadline:
+        rig.run(0.1, height=0.30, volts=14.7)
+        time.sleep(0.05)
+    assert rig.node.frames >= 2
+    assert rig.node.result is not None and rig.node.result.valid
+    assert rig.node.flow.camera.width == 240 and rig.node.flow.camera.height == 320
+    assert not rig.node.flow_failed
+
+
+def test_without_the_thread_the_flow_runs_in_step():
+    rig = Rig()
+    rig.to_hover()
+    rig.run(0.5, height=0.30, volts=14.7)
+    assert rig.node.flow_thread is None
+    assert rig.node.result is not None and rig.node.result.valid
 
 
 def test_full_circle_without_a_duck_lands():

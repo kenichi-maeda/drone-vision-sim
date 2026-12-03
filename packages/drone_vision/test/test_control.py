@@ -1,4 +1,4 @@
-from math import tau
+from math import exp, tau
 from pathlib import Path
 
 import pytest
@@ -125,10 +125,45 @@ def test_birdie_fall_from_high_adds_thrust():
     assert thrust <= 0.50
 
 
-def test_birdie_settled_low_hover_stays_at_the_ceiling():
+def test_birdie_low_hover_learns_more_than_the_takeoff_thrust():
+    # 2026-12-03: both duck hops hung at 0.17 to 0.20 m with the law pinned at 50 percent.
     alt = BirdieAltitude(0.50, 0.06)
-    assert alt.step(0.25, 0.05) == pytest.approx(0.50)
-    assert alt.step(0.25, 0.05) == pytest.approx(0.50)
+    assert alt.step(0.20, 0.05) == pytest.approx(0.506, abs=1e-3)
+    for i in range(25):
+        thrust = alt.step(0.20 + 0.001 * (i % 2), 0.05)
+    assert alt.k == pytest.approx(0.50 + 0.08 * 0.10 * 1.25, abs=2e-3)
+    assert 0.51 < thrust < 0.52
+    for i in range(400):
+        thrust = alt.step(0.20 + 0.001 * (i % 2), 0.05)
+    assert alt.k == pytest.approx(BirdieAltitude.K_MAX)
+    assert 0.52 < thrust <= BirdieAltitude.CEILING
+
+
+def test_birdie_slow_climb_to_the_hold_height_does_not_wind_up():
+    alt = BirdieAltitude(0.50, 0.06)
+    height = 0.10
+    alt.step(height, 0.05)
+    for _ in range(40):  # 0.10 m/s, as slow as the first climb of the good hop
+        height += 0.10 * 0.05
+        alt.step(height, 0.05)
+    assert height == pytest.approx(0.30)
+    assert alt.k < 0.503
+
+
+def test_birdie_falling_gets_thrust_above_the_takeoff_thrust():
+    alt = BirdieAltitude(0.50, 0.06)
+    height = 0.30
+    alt.step(height, 0.05)
+    for _ in range(6):
+        height -= 0.3 * 0.05
+        thrust = alt.step(height, 0.05)
+    assert 0.515 < thrust <= BirdieAltitude.CEILING
+
+
+def test_birdie_first_command_without_height_is_the_takeoff_thrust_and_not_the_ceiling():
+    alt = BirdieAltitude(0.50, 0.06)
+    assert alt.step(None, 0.0) == pytest.approx(0.50)
+    assert alt.step(None, 0.05) == pytest.approx(0.50)
 
 
 def test_birdie_opening_climb_stays_near_the_settled_thrust():
@@ -139,9 +174,10 @@ def test_birdie_opening_climb_stays_near_the_settled_thrust():
     for height, climb in ((0.26, 0.4), (0.47, 0.4), (0.60, 0.3)):
         alt.prev = height - climb * dt
         thrusts.append(alt.step(height, dt))
-    assert thrusts[0] == pytest.approx(0.470, abs=1e-3)
-    assert thrusts[1] == pytest.approx(0.458, abs=1e-3)
-    assert thrusts[2] == pytest.approx(0.458, abs=1e-3)
+    # The climb is smoothed, so the brake builds over the three samples.
+    assert thrusts[0] == pytest.approx(0.493, abs=1e-3)
+    assert thrusts[1] == pytest.approx(0.474, abs=1e-3)
+    assert thrusts[2] == pytest.approx(0.464, abs=1e-3)
     assert max(thrusts) - min(thrusts) < 0.03
     assert min(thrusts) > 0.42
 
@@ -157,12 +193,88 @@ def test_birdie_high_climb_reaches_the_floor_and_not_the_descent():
     assert thrust > 0.34
 
 
-def test_birdie_fast_climb_slews_down_and_stays_above_the_descent():
+def test_birdie_one_height_step_does_not_slam_the_thrust():
+    # 17:25:59 on 2026-12-03: the reading went 0.15 to 0.36 m in one sample, the
+    # old brake took thrust to the 42 percent floor, and the drone hit the ground.
     alt = BirdieAltitude(0.50, 0.06)
-    assert alt.step(0.30, 0.05) == pytest.approx(0.50)
-    thrust = alt.step(0.40, 0.05)
-    assert thrust == pytest.approx(0.45)
-    assert thrust > 0.34
+    for i in range(20):
+        alt.step(0.30 + 0.001 * (i % 2), 0.05)
+    lowest = 1.0
+    for height in (0.50, 0.50, 0.501, 0.30, 0.301, 0.30):
+        lowest = min(lowest, alt.step(height, 0.05))
+    assert lowest > 0.47
+
+
+def test_birdie_rebase_forgets_the_last_height():
+    alt = BirdieAltitude(0.50, 0.06)
+    for i in range(20):
+        alt.step(0.30 + 0.001 * (i % 2), 0.05)
+    alt.rebase()
+    thrust = alt.step(0.50, 0.05)
+    assert alt.climb == 0.0
+    assert thrust == pytest.approx(alt.k + 0.06 * (0.30 - 0.50), abs=1e-3)
+
+
+class Cushion:
+    """Vertical birdie over a floor: lift grows near the ground, and the pack sags.
+
+    Fitted loosely to the 2026-12-03 hops. With a hover need 1.4 percent above
+    the takeoff thrust, the old law hung at 0.20 m, as both hops did.
+    """
+
+    REST = 0.05
+
+    def __init__(self, hover_product):
+        self.need = hover_product
+        self.h, self.v, self.u, self.t = self.REST, 0.0, 0.0, 0.0
+
+    def volts(self):
+        return 14.35 + 0.75 * exp(-self.t / 5.0) + 1.3 * exp(-self.t / 0.8)
+
+    def step(self, cmd, dt):
+        self.t += dt
+        self.u += (cmd - self.u) * (1.0 - exp(-dt / 0.10))
+        cushion = 1.0 + 0.52 * exp(-self.h / 0.07)
+        acc = 9.81 * ((self.u * self.volts() / self.need) ** 2 * cushion - 1.0) - 0.35 * self.v
+        self.v += acc * dt
+        self.h += self.v * dt
+        if self.h <= self.REST:
+            self.h, self.v = self.REST, max(0.0, self.v)
+
+
+def hop(hover_product, rate=20.0, seconds=20.0, jumps=()):
+    """Heights of one simulated hop, one per control tick, after the takeoff."""
+    plant, alt, pack = Cushion(hover_product), BirdieAltitude(0.50, 0.06), VoltageScale()
+    cmd, heights, last = 0.0, [], None
+    ticks = int(seconds * rate)
+    for tick in range(ticks):
+        for _ in range(int(round(1000 / rate))):
+            plant.step(cmd, 0.001)
+        now = (tick + 1) / rate
+        pack.add(plant.volts(), now)
+        reading = plant.h + sum(off for start, end, off in jumps if start <= now < end)
+        seen = None if reading < 0.055 else round(reading, 3)
+        cmd = min(0.56, max(0.34, alt.step(seen, 0.0 if last is None else now - last) * pack.scale))
+        last = now
+        if now >= 6.0:
+            heights.append(plant.h)
+    return heights
+
+
+@pytest.mark.parametrize("rate", [20.0, 5.5])
+@pytest.mark.parametrize("hover_product", [7.05, 7.20, 7.35, 7.45, 7.55, 7.65])
+def test_birdie_holds_the_height_on_weak_and_strong_packs(hover_product, rate):
+    # 7.35 is the takeoff thrust. 7.45 and above could not be held before.
+    heights = hop(hover_product, rate)
+    assert min(heights) > 0.20
+    assert max(heights) < 0.42
+    assert sum(heights[-40:]) / 40 == pytest.approx(0.30, abs=0.03)
+
+
+def test_birdie_false_height_jumps_do_not_put_it_on_the_ground():
+    heights = hop(7.45, jumps=((7.0, 7.3, 0.2), (9.0, 9.9, 0.2), (12.0, 12.3, -0.18)))
+    assert min(heights) > 0.12
+    assert max(heights) < 0.50
 
 
 def test_birdie_feedforward_eases_down_when_it_stays_high():
@@ -312,13 +424,40 @@ def test_duck_old_sample_is_ignored():
     assert mission.step(DT, 0.20, 0.3, duck(0.0, 1), duck_age=0.9)[0] == "circle"
 
 
-def test_duck_code_three_lands_after_the_hover_only():
+def test_duck_close_and_off_center_is_faced_before_the_landing():
     mission = DuckMission()
     assert mission.step(DT, 0.20, 0.3, duck(0.0, 3))[0] == "hover"
     mission = circling()
-    assert mission.step(DT, 0.20, 0.3, duck(0.6, 3))[0] == "land"
-    assert mission.reason == "duck is close"
-    assert mission.step(DT, 0.20, 0.3)[0] == "land"
+    out = mission.step(DT, 0.20, 0.3, duck(0.6, 3))
+    assert out[0] == "center" and out[2] == pytest.approx(-0.18) and out[3] == 0.0
+    assert mission.reason == ""
+
+
+def test_duck_close_and_centered_stops_for_a_second_and_then_lands():
+    mission = circling()
+    yaw, phases = 0.3, []
+    for _ in range(60):
+        out = mission.step(DT, 0.20, yaw, duck(0.05, 3))
+        phases.append(out[0])
+        assert out[3] == 0.0  # never forward toward a duck that is already close
+        if out[0] == "land":
+            break
+        yaw = out[1]
+    assert "approach" not in phases
+    assert phases.count("stop") == pytest.approx(DuckMission.STOP_S / DT, abs=1)
+    assert phases[-1] == "land" and mission.reason == "duck is close"
+    assert mission.step(DT, 0.20, yaw)[0] == "land"
+
+
+def test_duck_stop_finishes_even_when_the_duck_drops_out_of_the_picture():
+    mission = circling()
+    yaw = 0.3
+    for _ in range(12):
+        yaw = mission.step(DT, 0.20, yaw, duck(0.05, 1))[1]
+    assert mission.step(DT, 0.20, yaw, duck(0.05, 3))[0] == "stop"
+    for _ in range(int(DuckMission.STOP_S / DT) - 1):
+        assert mission.step(DT, 0.20, yaw, duck(0.9, 4)) == ("stop", pytest.approx(yaw), 0.0, 0.0)
+    assert mission.step(DT, 0.20, yaw)[0] == "land"
 
 
 def test_duck_approach_holds_heading_and_creeps_forward():
@@ -331,11 +470,12 @@ def test_duck_approach_holds_heading_and_creeps_forward():
     assert out[3] == pytest.approx(0.15) and out[2] == pytest.approx(0.0)
     out = mission.step(DT, 0.20, yaw, duck(0.50, 2))
     assert out == ("center", pytest.approx(yaw - 0.18 * DT), pytest.approx(-0.18), 0.0)
-    assert mission.step(DT, 0.20, yaw, duck(0.05, 3))[0] == "land"
+    out = mission.step(DT, 0.20, yaw, duck(0.05, 3))
+    assert out[0] == "stop" and out[2] == 0.0 and out[3] == 0.0
 
 
 def test_duck_lock_outside_the_center_stops_the_circle_at_once():
-    for code in (1, 2):
+    for code in (1, 2, 3):
         mission = circling()
         out = mission.step(DT, 0.20, 0.3, duck(-0.26, code))
         assert out[0] == "center" and out[2] == pytest.approx(0.18) and out[3] == 0.0

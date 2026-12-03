@@ -41,6 +41,13 @@ PRIMARY_OBJECTS = ("rubber duck",)
 FLIGHT_TARGET = "rubber duck"
 # A duck smaller than this is too far away for the lock to survive a flight.
 DUCK_MIN_H = 48
+# A duck this tall is at the stopping distance. The drone stops there, then
+# lands. The rule used to be 260 px, a duck 8 cm from the lens. From 0.3 m up
+# a duck on the floor is never nearer than about 0.25 m, so that never
+# happened, and on 2026-12-03 the drone flew into the duck. That hop began its
+# approach with the duck about 48 px tall, 0.6 m or more away. 64 px is three
+# quarters of that distance. Confirm the number with the duck on a table.
+DUCK_STOP_H = 64
 # Keep the last good box briefly so one missed frame does not drop the target.
 DUCK_HOLD_S = 0.8
 PRIMARY_ALIASES = {
@@ -769,19 +776,21 @@ def looks_like_duck(frame, item):
 
 
 def duck_flight_range(record):
-    """Whether a locked duck is big enough, and still inside the picture.
+    """Whether a locked duck is big enough, still inside the picture, or close.
 
     Too far and the beak drops out between frames. Touching the border means
-    the next move will lose it. Too close and the yellow body fills the lens.
+    the next move will lose it. Close is the stopping distance: the drone
+    stops and lands. A duck cut off by the border counts as close when the
+    part that shows is already that tall.
     """
     if record is None:
         return "not seen"
+    if record["height"] >= DUCK_STOP_H:
+        return "close"
     if record["relative"].get("truncated"):
         return "at the edge"
     if record["height"] < DUCK_MIN_H:
         return "too far"
-    if record["height"] > 260:
-        return "too close"
     return "in range"
 
 
@@ -1084,7 +1093,8 @@ def note_flight_target(record, width, height):
 
     The wire layout matches the simulator detector: class, confidence,
     center, image error, and normalized box size. The last value says where
-    the duck sits: 1 in range, 2 too far, 3 too close, 4 touching the edge.
+    the duck sits: 1 in range, 2 too far, 3 close (stop and land), 4 touching
+    the edge.
     """
     global flight_msg
     if record is None or width < 2 or height < 2:
@@ -1095,7 +1105,7 @@ def note_flight_target(record, width, height):
         range_code = {
             "in range": 1.0,
             "too far": 2.0,
-            "too close": 3.0,
+            "close": 3.0,
             "at the edge": 4.0,
         }.get(record.get("range"), 0.0)
         payload = [
@@ -1446,7 +1456,7 @@ def snapshot():
     elif wanted == FLIGHT_TARGET:
         duck = next((item for item in dets if item["name"] == FLIGHT_TARGET), None)
         state = "not seen" if duck is None else duck.get("range") or duck_flight_range(duck)
-        hit = state == "in range"
+        hit = state in ("in range", "close")
         if state == "in range":
             summary = (
                 f"Rubber duck is in range at {duck['conf']:.2f}, "
@@ -1454,8 +1464,11 @@ def snapshot():
             )
         elif state == "too far":
             summary = "Rubber duck is in frame, but it is too far away to keep the lock through a flight."
-        elif state == "too close":
-            summary = "Rubber duck fills the frame. Move it a little farther out so the lock can hold."
+        elif state == "close":
+            summary = (
+                f"Rubber duck is close: {duck['height']} px tall, and {DUCK_STOP_H} px is the stopping distance. "
+                "In flight the drone stops here and lands."
+            )
         elif state == "at the edge":
             summary = "Rubber duck is leaving the frame. Bring it back to the center before a flight."
         else:

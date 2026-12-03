@@ -115,6 +115,18 @@ class FlowConfig:
     min_height_m: float = 0.10
     max_speed_mps: float = 2.0
 
+    @classmethod
+    def for_reduced(cls, reduce=1):
+        """Settings for a picture decoded at 1/reduce size.
+
+        The half-size picture keeps the same floor area in a quarter of the
+        pixels, so corners may sit closer together and the back-track check
+        tightens with the pixel size.
+        """
+        if reduce == 1:
+            return cls()
+        return cls(min_distance_px=4, lk_window_px=15, fb_max_error_px=0.5)
+
 
 class FlowEstimator:
     def __init__(self, camera, config=None):
@@ -122,6 +134,10 @@ class FlowEstimator:
         self.config = config or FlowConfig()
         self._mask = self._floor_mask()
         self._prev = None  # (gray, time, height, roll, pitch)
+
+    def forget(self):
+        """Drop the previous frame, so the next one starts a new pair."""
+        self._prev = None
 
     def update(self, gray, time, height, roll=0.0, pitch=0.0):
         """Feed one grayscale frame; returns the velocity since the previous frame."""

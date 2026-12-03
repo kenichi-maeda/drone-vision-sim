@@ -15,6 +15,7 @@ To use velocity hold in another flight script, use control.VelocityHold and flow
 import json
 import os
 import sys
+import threading
 from math import asin, atan2, copysign, cos, hypot, sin
 from pathlib import Path
 from time import monotonic
@@ -37,6 +38,7 @@ from drone_vision.velocity_hold.flow import (
     CALIB_HEIGHT,
     CALIB_WIDTH,
     CameraModel,
+    FlowConfig,
     FlowEstimator,
 )
 from drone_vision.velocity_hold.sim_clock import SimSpeed, px4_time
@@ -52,6 +54,20 @@ FLOW_TIMEOUT_S = 0.3     # older flow (in sim seconds) counts as missing
 CAMERA_ARM_AGE_S = 1.0   # birdie: no takeoff without a camera frame this recent
 CAMERA_LOST_S = 2.0      # birdie: come down after this long without a frame in flight
 MAX_HOLD_SPEED = 0.6     # m/s; staying faster than this for 1 s during hold levels out
+# Height readings. 2026-12-03, second duck hop: the reading went 0.15 to 0.36 m
+# and back inside 0.2 s, several times. The drone cannot move that fast. Each
+# step read as a 1 m/s climb, the brake cut the thrust, and the drone hit the
+# floor twice. A step larger than JUMP_M plus JUMP_MPS times the sample gap is
+# held back. If it is still there after JUMP_HOLD_S it becomes the new height,
+# and it is not read as a climb.
+JUMP_M = 0.05
+JUMP_MPS = 1.0
+JUMP_GAP_S = 0.08        # longest sample gap counted toward the allowed step
+JUMP_HOLD_S = 0.5
+# birdie runs the flow on its own thread. On the control thread one full-size
+# frame took about 150 ms on the Pi, so the 20 Hz loop ran at about 5 Hz in
+# both 2026-12-03 duck hops. BIRDIE_FLOW_THREAD=0 puts it back on the control thread.
+FLOW_THREAD = os.environ.get("BIRDIE_FLOW_THREAD", "1") != "0"
 HOLD = "hold"            # script step that uses velocity hold instead of a fixed tilt
 DUCK_TOPIC = "/drone_vision/yolo_detection"
 # birdie: what the controller saw and sent, 10 lines a second in flight and one
@@ -67,6 +83,7 @@ PLATFORMS = {
     "sim": {
         "range_topic": f"/{ROBOT}/bottom_tof_driver_node/range",
         "tilt_deg": 50.0,              # camera mount tilt, measured in sim frames
+        "flow_reduce": 1,
         "z_pid": "z_pid.yaml",
         "thrust": (0.0, 0.85),
         "max_tilt": 0.10,
@@ -76,8 +93,10 @@ PLATFORMS = {
     "birdie": {
         "range_topic": f"/{ROBOT}/altitude_node/altitude",
         "tilt_deg": 60.0,              # DD24-B spec
+        # Flow on the half-size picture: about 35 ms a frame on the Pi instead of 150.
+        "flow_reduce": 2,
         "z_pid": "z_pid_birdie.yaml",
-        # The law stays inside 42 to 50 percent. The pack-voltage scale can lift a
+        # The law stays inside 42 to 53 percent. The pack-voltage scale can lift a
         # sagging pack above that, and never past 56 percent.
         "thrust": (0.34, 0.56),
         "max_tilt": 0.05,
@@ -113,16 +132,23 @@ class VelocityHoldNode(Node):
         # Latest sensor readings
         self.state = State()
         self.range_m, self.range_time = None, 0.0
-        self.range_rejects = 0
         self.h_f = None
         self.filter_time = 0.0
-        self.height_gap = 0.0
+        self.jump_since = None        # when the reading first stepped away from the height
+        self.jumps = 0                # steps held back so far, for the trace
         self.roll = self.pitch = self.yaw = 0.0
+        self.accel_z = 0.0
 
         # Flow
         self.flow = None              # created on the first frame, sized to it
         self.sim_speed = SimSpeed()   # stays 1.0 on the real drone
         self.result, self.result_time = None, 0.0
+        self.flow_job = None          # newest frame waiting for the flow thread
+        self.flow_lock = threading.Lock()
+        self.flow_wake = threading.Event()
+        self.flow_forget = False      # drop the previous frame: the height was re-seeded
+        self.flow_thread = None
+        self.flow_failed = False
         self.last_frame = 0.0
         self.image_time = 0.0
         self.refused = False  # this arm was refused; it stays refused until disarmed
@@ -187,6 +213,7 @@ class VelocityHoldNode(Node):
         self.alt_started = False      # first height sample must not kick the derivative
         self.lock_logged = False
         self.last_tick = None
+        self.tick_dt = 0.0
         self.last_request = 0.0
 
         best_effort = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -212,19 +239,21 @@ class VelocityHoldNode(Node):
         if reading < max(0.05, float(msg.min_range)) or reading > float(msg.max_range):
             return
         now = monotonic()
-        # One wild sample is ignored. A reading that keeps coming is real, including a climb.
-        if self.range_m is not None and abs(reading - self.range_m) > 0.40:
-            self.range_rejects += 1
-            if self.range_rejects < 3:
-                return
-        self.range_rejects = 0
+        gap = now - self.range_time
         self.range_m, self.range_time = reading, now
         tilted = reading * cos(self.roll) * cos(self.pitch)
-        if self.h_f is None:
-            self.h_f = tilted
-            self.filter_time = now
-            self.height_gap = 0.0
+        if self.h_f is None or gap > 1.0:
+            self.seed_height(tilted, now)
             return
+        if abs(tilted - self.h_f) > JUMP_M + JUMP_MPS * min(gap, JUMP_GAP_S):
+            # Too far for one sample. Keep the last height while it lasts.
+            if self.jump_since is None:
+                self.jump_since = now
+                self.jumps += 1
+            if now - self.jump_since >= JUMP_HOLD_S:
+                self.seed_height(tilted, now)
+            return
+        self.jump_since = None
         dt = max(0.02, now - self.filter_time)
         self.filter_time = now
         delta = tilted - self.h_f
@@ -232,6 +261,16 @@ class VelocityHoldNode(Node):
         # that step became a derivative spike and the thrust slammed to 34 percent.
         max_step = 2.0 * dt
         self.h_f += delta if abs(delta) <= max_step else copysign(max_step, delta)
+
+    def seed_height(self, height, now):
+        """Start the height again at this reading, without a climb from the old one."""
+        self.h_f = height
+        self.filter_time = now
+        self.jump_since = None
+        self.flow_forget = True
+        law = getattr(self, "alt_law", None)
+        if law is not None:
+            law.rebase()
 
     def on_pack(self, msg):
         first = self.pack.volts is None
@@ -249,6 +288,7 @@ class VelocityHoldNode(Node):
         self.roll = atan2(2 * (q.w * q.x + q.y * q.z), 1 - 2 * (q.x * q.x + q.y * q.y))
         self.pitch = asin(max(-1.0, min(1.0, 2 * (q.w * q.y - q.z * q.x))))
         self.yaw = atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        self.accel_z = float(msg.linear_acceleration.z)
 
     def on_mavlink(self, msg):
         """Sim only: PX4's clock, to measure how fast the sim runs."""
@@ -263,7 +303,7 @@ class VelocityHoldNode(Node):
         return self.h_f
 
     def on_image(self, msg):
-        """Run flow on a camera frame.
+        """Hand a camera frame to the flow.
 
         The floor mask is built once, on the first frame, and that frame is not
         tracked. Building it on the first airborne frame blocked the thrust
@@ -271,7 +311,7 @@ class VelocityHoldNode(Node):
         """
         self.image_time = monotonic()
         if self.flow is None:
-            gray = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_GRAYSCALE)
+            gray = cv2.imdecode(np.frombuffer(msg.data, np.uint8), self.decode_flag())
             if gray is not None:
                 self.start_flow(*gray.shape[::-1])
             return
@@ -283,28 +323,68 @@ class VelocityHoldNode(Node):
             return  # skip frames so flow sees about the real camera rate in sim time
         self.last_frame = now
 
-        gray = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_GRAYSCALE)
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        job = (msg.data, stamp, height, self.roll, self.pitch, now)
+        if self.flow_thread is None:
+            self.run_flow(job)
+            return
+        with self.flow_lock:
+            self.flow_job = job  # a frame the thread has not started is replaced
+        self.flow_wake.set()
+
+    def decode_flag(self):
+        return cv2.IMREAD_REDUCED_GRAYSCALE_2 if self.cfg["flow_reduce"] == 2 else cv2.IMREAD_GRAYSCALE
+
+    def flow_loop(self):
+        """Flow thread: always the newest frame. The control loop never waits for it."""
+        while True:
+            self.flow_wake.wait()
+            self.flow_wake.clear()
+            with self.flow_lock:
+                job, self.flow_job = self.flow_job, None
+            if job is None:
+                continue
+            try:
+                self.run_flow(job)
+            except Exception as error:  # noqa: BLE001 - one bad frame must not end the flow
+                if not self.flow_failed:
+                    self.flow_failed = True
+                    self.get_logger().warn(f"flow frame failed: {error!r}")
+
+    def run_flow(self, job):
+        """Decode one frame and measure the velocity since the previous one."""
+        data, stamp, height, roll, pitch, now = job
+        gray = cv2.imdecode(np.frombuffer(data, np.uint8), self.decode_flag())
         if gray is None:
             return
-        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        result = self.flow.update(gray, stamp, height, self.roll, self.pitch)
+        if self.flow_forget:
+            self.flow_forget = False
+            self.flow.forget()
+        result = self.flow.update(gray, stamp, height, roll, pitch)
         self.result, self.result_time = result, now
         self.frames += 1
 
         if not self.fly:
             self.add_to_monitor(result, stamp)
         if RECORD_DIR:
-            (Path(RECORD_DIR) / f"{self.frames:05d}.jpg").write_bytes(bytes(msg.data))
+            (Path(RECORD_DIR) / f"{self.frames:05d}.jpg").write_bytes(bytes(data))
             with self.record.open("a") as f:
-                f.write(f"{self.frames},{stamp:.4f},{height:.4f},{self.roll:.4f},{self.pitch:.4f},"
+                f.write(f"{self.frames},{stamp:.4f},{height:.4f},{roll:.4f},{pitch:.4f},"
                         f"{int(result.valid)},{result.vx:.4f},{result.vy:.4f},"
                         f"{result.yaw_rate:.4f},{result.num_inliers}\n")
 
     def start_flow(self, width, height):
-        self.flow = FlowEstimator(CameraModel.front(self.cfg["tilt_deg"], width, height))
-        self.log(f"camera {width}x{height}, tilt {self.cfg['tilt_deg']} deg")
+        reduce = self.cfg["flow_reduce"]
+        config = FlowConfig.for_reduced(reduce)
+        self.flow = FlowEstimator(CameraModel.front(self.cfg["tilt_deg"], width, height), config)
+        self.log(f"camera {width}x{height} for flow, tilt {self.cfg['tilt_deg']} deg")
         if abs(width / height - CALIB_WIDTH / CALIB_HEIGHT) > 0.01:
             self.get_logger().warn(f"calibration is for {CALIB_WIDTH}x{CALIB_HEIGHT}; flow scale may be wrong")
+        if self.fly and not self.sim and FLOW_THREAD:
+            cv2.setNumThreads(1)  # the Pi's four cores are busy; four OpenCV threads were no faster
+            self.flow_thread = threading.Thread(target=self.flow_loop, name="flow", daemon=True)
+            self.flow_thread.start()
+            self.log("flow runs on its own thread")
 
     def velocity(self):
         """(vx, vy, valid): latest flow in m/s of simulated time (plain m/s on the real drone)."""
@@ -348,6 +428,7 @@ class VelocityHoldNode(Node):
         now = monotonic()
         dt = 0.0 if self.last_tick is None else now - self.last_tick
         self.last_tick = now
+        self.tick_dt = dt
         height = self.height()
         end = "land" if self.sim else "descend"
         self.write_trace(now, height)
@@ -447,10 +528,18 @@ class VelocityHoldNode(Node):
                 "vy": round(vy, 3),
                 "flow": bool(valid),
                 "camera_age": round(min(now - self.image_time, 999.0), 2),
+                "flow_age": round(min(now - self.result_time, 999.0), 2),
+                "tick": round(self.tick_dt, 3),
+                "accel_z": round(self.accel_z, 2),
+                "jumps": self.jumps,
                 "pack": None if self.pack.volts is None else round(self.pack.volts, 2),
                 "scale": round(self.pack.scale, 3),
+                "k": None if self.alt_law is None else round(self.alt_law.k, 4),
+                "climb": None if self.alt_law is None else round(self.alt_law.climb, 3),
                 "duck": None if mission is None else mission.code,
                 "duck_error": None if mission is None else round(mission.error, 3),
+                "duck_cy": None if mission is None else round(mission.center_y, 3),
+                "duck_h": None if mission is None else round(mission.box_h, 3),
                 "turned": None if mission is None else round(mission.turned, 3),
             }
             self.trace.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -545,7 +634,7 @@ class VelocityHoldNode(Node):
         """Attitude at the held heading; thrust from the altitude PID (hover guess K without height)."""
         if thrust is None:
             if self.alt_law is not None:
-                # Birdie: 42 to 50 percent at every height, scaled for the pack voltage.
+                # Birdie: 42 to 53 percent at every height, scaled for the pack voltage.
                 # 34 percent is the descent.
                 thrust = self.alt_law.step(height, dt) * self.pack.scale
             elif height is None:

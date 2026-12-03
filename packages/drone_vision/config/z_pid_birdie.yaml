@@ -1,7 +1,8 @@
 # Feedforward and proportional gain for birdie. BirdieAltitude uses these two.
-# Kd is not applied. Kp is 0.06 so a climb eases inside 42 to 50 percent
-# instead of stepping to 36 percent. Ki stays 0. K stays 0.50 with no height,
-# and walks down toward 0.44 while a calm hover is above 0.30 m.
+# Kd is not applied. Kp is 0.06 so a climb eases inside 42 to 53 percent
+# instead of stepping to 36 percent. Ki stays 0. K is the takeoff thrust and
+# the thrust with no height. The learned thrust walks down toward 0.44 while a
+# calm hover is above 0.30 m, and up toward 0.52 while it hangs below.
 K: 0.50
 Kp: 0.06
 Ki: 0.00

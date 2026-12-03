@@ -106,8 +106,9 @@ so the circle ends when the aircraft has actually turned. If the duck is
 centered for 0.4 seconds, the scan stops and that IMU heading is kept. A
 positive image error means the duck is on the right, and the yaw command is
 the opposite sign. The script then turns back to the best heading it saw,
-faces the duck, leans forward, and lands when the duck is too close, when a
-full circle finds no duck, or when the mission reaches 120 seconds.
+faces the duck and leans forward. When the duck is at the stopping distance
+and centered, it holds still for one second and then lands. It also lands
+when a full circle finds no duck, or when the mission reaches 120 seconds.
 
 ## Duck message
 
@@ -127,9 +128,20 @@ The fields match the simulator detector:
 | 7 | box height, fraction of the image |
 | 8 | range code |
 
-Range codes: 1 in range, 2 too far, 3 too close, 4 touching the edge. The
-script treats 1 and 2 as a heading it may approach, 3 as the landing cue, and
-4 as "not a lock." Centered means the horizontal error is inside 0.18.
+Range codes: 1 in range, 2 too far, 3 close, 4 touching the edge. The script
+treats 1, 2 and 3 as a lock. It approaches on 1 and 2. On 3 it faces the
+duck, stops for one second, and lands. 4 is "not a lock." Centered means the
+horizontal error is inside 0.18.
+
+Close is a box at least 64 px tall in the 640 px picture (`DUCK_STOP_H` in
+`server.py`), including a box cut off by the border when the part that shows
+is that tall. Until 2026-12-03 the rule was 260 px, which is a duck 8 cm from
+the lens. From 0.3 m up, a duck on the floor is never nearer than about
+0.25 m, so code 3 never came and the drone flew into the duck. That hop
+began its approach with the box about 48 px tall and flew at least 0.6 m
+before it touched. 64 px is about three quarters of that starting distance.
+It has not been checked against a ruler. The flight trace now records the
+box height (`duck_h`, a fraction of the picture) on every line.
 A positive error yaws the other way, so a duck on the right turns the nose right.
 
 The live page is `http://127.0.0.1:8091/`. Frames come through an SSH tunnel
@@ -162,11 +174,15 @@ The script subscribes to `/birdie/altitude_node/altitude`
 `0x29`. A good chip id is `ea cc 10`. On the floor the raw range is about
 0.018 m, and the altitude node publishes 0 because its minimum range is 0.04
 m. The script ignores readings under 0.05 m, so a valid height appears only
-after liftoff. One sample that jumps by more than 0.40 m is ignored. The same
-reading three times is accepted, so a real climb is not frozen out. The
-filter then follows the accepted range. The old filter rejected any jump over
-0.25 m and never updated, so the log showed the cage ceiling while the thrust
-loop still thought the drone was low and kept climbing.
+after liftoff. A reading that steps further than the drone can move in one
+sample (0.05 m plus 1.0 m/s times the sample gap) is held back, and the last
+height is kept. If the new reading is still there after 0.5 s it becomes the
+height, and the altitude law is told not to read that step as a climb. A
+climb or a fall of 1 m/s passes, because each sample then moves about 0.03 m.
+The first reading after a second of silence is taken as it is. The old filter
+rejected any jump over 0.25 m and never updated, so the log showed the cage
+ceiling while the thrust loop still thought the drone was low and kept
+climbing. The rule after that ignored only jumps over 0.40 m.
 
 The driver container can look healthy while its log says `I2C error. The
 sensor is not responding.` A direct id read can succeed in that state and the
@@ -260,6 +276,56 @@ Thrust on this airframe is very sensitive to the pack.
 The current limit is 50 percent, and the cut starts at 0.65 m rather than
 waiting for 0.91 m. Do not restore a thrust step that depends on crossing a
 height line, and do not put the climb back up to 56 percent.
+
+## The two duck hops of 2026-12-03
+
+Both hops are in `hold.jsonl` and `flight.jsonl` at 17:24:54 and 17:25:53 UTC.
+
+The first hop settled at 0.31 to 0.33 m, turned 37 degrees to the duck, and
+approached for 3.5 s. The duck code stayed 1 the whole way. At 17:25:08.9
+one motor command fell to 451 while another rose to 1366 and the heading
+moved 11 degrees against the command: the drone had reached the duck. The
+landing rule could not fire (see Duck message).
+
+The second hop never held its height. The reading stepped between about
+0.15 m and 0.35 m inside 0.1 to 0.2 s, at least eight times. The drone cannot
+move that fast. Each upward step read as a climb of 1 m/s or more, the brake
+took the thrust to the 42 percent floor (motor commands fell from about 1050
+to 900), and the drone touched the floor at 17:26:00.5 and 17:26:07.1. The
+circle started on the 8 second rule with the drone at 0.17 m. From 17:26:11.8
+the flow was invalid for six seconds, so nothing held position, and at
+17:26:15.8 the motors show a hit (commands 1738, 1999, 270, 109) with the
+side sensors reading 0.20 m. What made the reading step is not known. The
+side sensors, the camera and the IMU were not recorded finely enough to say
+whether an object was under the drone.
+
+Three things were wrong in both hops:
+
+- The control loop ran at about 5 Hz, not 20. A trace line came every 0.19 s
+  and the camera frame was 0.16 to 0.44 s old at each tick. The flow on a
+  full-size frame took about 150 ms and ran on the control thread.
+- The altitude law was at its 50 percent ceiling for 61 and 65 percent of the
+  samples, and the drone hung at 0.17 to 0.20 m on the ground cushion.
+- Nothing stopped the approach before the duck.
+
+Changed after these hops, none of it flown yet: the flow thread and the
+half-size picture, the height step rule, the smoothed and capped brake, the
+learned thrust up to 52 percent with a 53 percent ceiling, and the stop at a
+64 px duck. The trace now records the tick gap, the vertical acceleration,
+the held height steps, and the duck box.
+
+Not settled:
+
+- The camera tilt. The flow assumes 60 degrees below the horizon. A still
+  frame taken on a table on 2026-12-03, with the drone level, shows the far
+  edge of the table 30 degrees above the picture center, which puts the tilt
+  near 35 degrees. With 60 assumed and 35 real, the flow reads a forward
+  speed 20 percent low, reads a 0.3 m/s climb as 0.085 m/s forward, and
+  reads the 0.45 rad/s search turn as 0.11 m/s sideways. The value was not
+  changed. The check is the carry test in `velocity_hold.md`: carry the drone
+  one measured metre at 0.3 m and compare "moved fwd".
+- The stopping distance, for the same reason: the duck's real size and the
+  lens are not calibrated.
 
 ## Trim
 
@@ -386,8 +452,13 @@ picture age stayed under 0.05 s, and neither container restarted.
 `packages/drone_vision/test/test_camera_watchdog.py` drives the same file
 against a stand-in camera.
 
-What is tested is the restart and the rule that calls it. Whether a restart
-clears a real freeze is not known until one happens with this file loaded.
+Three real stalls have happened with this file loaded, all on 2026-12-03 in
+the cage: 17:24:08, 17:24:17 and 17:27:35 UTC. Each was seen after 1.0 s and
+the frames were back about 0.2 s after the restart. The log line read "0
+unseen, 0 held, 1 waiting" each time, so the requests were stuck below
+picamera2. At 17:26:20, as the second duck hop hit something and was
+disarmed, the sensor went silent instead. Two restarts in place did not bring
+it back, and the guard's raw capture did, at 17:26:53 and again at 17:27:31.
 
 ### What a freeze looks like
 
