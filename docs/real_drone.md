@@ -316,8 +316,35 @@ stopped. That stop was command 400 param2 `21196`, and the controller
 accepted it (`success` true, result 0). Set `STABILIZED` and see status 3
 before another arm.
 
+## Sensors that go quiet
+
+A Duckiematrix that attaches to birdie writes `hil/connection` into the
+robot's key-value store on port 11411. That port is open to the lab network.
+While the key is set, the camera driver and the time-of-flight drivers drop
+their real readings and wait for the simulator. The camera driver keeps
+capturing and never logs "Published the first image". The height topic stops
+too. Read the key and clear it on the Pi:
+
+```bash
+curl -s http://localhost:11411/data/hil/connection/
+curl -s -X POST -H 'Content-Type: application/json' --data null http://localhost:11411/data/hil/connection/
+```
+
+`scripts/birdie_guard.sh` does that every second. It also restarts
+`driver-camera` when libcamera has logged a frontend timeout, because the
+driver stays up and silent after that. It is installed on the Pi at
+`~/birdie-guard/guard.sh`, started from duckie's crontab at boot, and it logs
+to `~/birdie-guard/guard.log`.
+
+A frontend timeout with `Detected resolution: 0x0` in
+`v4l2-ctl -d /dev/video0 --log-status` is a different fault. The sensor is not
+sending pixels, and the simulator key has nothing to do with it. Do not unload
+`bcm2835_unicam_legacy` to chase it. That unload hung the kernel.
+
 ## Files on this branch
 
+- `scripts/birdie_guard.sh` keeps the real camera and height publishing. See
+  "Sensors that go quiet".
 - `scripts/birdie_flight.py` is the physical flight script.
 - `scripts/real_camera.py` is the earlier read-only camera page on port 8093.
   Its bridge address is a DHCP address from one session. Leave the process
