@@ -192,3 +192,16 @@ Step 4 above forwards port 8090. The page shows the fisheye frame and a
 straight frame (equidistant undistort, balance 0.7), the YOLO box, the flight
 phase, and the object picker. A matching detection needs the COCO class and
 the color: yellow for the duckie, red for the stop sign.
+
+## Use your own floor photo
+
+Replaces the ground grass in the web renderer with a photo, on any map. The
+bottom range sensor still reads cleanly (0 wrong of 820 readings in the sim).
+
+```bash
+bash scripts/custom_floor.sh build assets/floor.jpeg 2.032 2.577 myfloor  # photo, real width/height in m, name
+bash scripts/custom_floor.sh serve                                        # port 8095
+```
+
+Open `http://<host>:8095/?engine-hostname=<host>&cameras-only=false&tutorial=false&floor=myfloor&token=<token>/`.
+Without `floor=` it is the normal grass.
