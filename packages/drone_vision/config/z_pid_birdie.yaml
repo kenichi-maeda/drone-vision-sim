@@ -1,7 +1,9 @@
-# Altitude PID gains for the real drone birdie (same format as the Duckietown altitude LX)
-# Starting guesses, not tuned. K is the hover thrust: flights hovered at about
-# 0.44-0.50 depending on the battery. Thrust is limited to 0.34-0.50 in flight.py.
-K: 0.45
-Kp: 0.10
+# Feedforward and proportional gain for birdie. BirdieAltitude uses these two.
+# Kd is not applied. Kp is 0.06 so a climb eases inside 42 to 53 percent
+# instead of stepping to 36 percent. Ki stays 0. K is the takeoff thrust and
+# the thrust with no height. The learned thrust walks down toward 0.44 while a
+# calm hover is above 0.30 m, and up toward 0.52 while it hangs below.
+K: 0.50
+Kp: 0.06
 Ki: 0.00
-Kd: 0.10
+Kd: 0.00

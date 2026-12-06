@@ -1,6 +1,11 @@
-# Velocity-hold PID gains (same format as the Duckietown altitude LX; K is unused)
-# Output is tilt in rad per m/s of velocity error. Starting guesses, not tuned yet.
+# Velocity-hold PID gains. Output is tilt in rad.
+# Kp tilts against the measured speed. Ki holds the leftover trim: the
+# 2026-12-01 hops crept forward at about 0.06 m/s, which is 0.009 rad of
+# nose-down that P alone balances by keeping that speed. Ki 0.03 stops the
+# walk about 0.3 m forward of liftoff. A missing flow sample levels the tilt
+# and keeps this integral. Kd stays 0 because the speed samples jump by
+# about 0.1 m/s.
 K: 0.0
 Kp: 0.15
-Ki: 0.00
+Ki: 0.03
 Kd: 0.00

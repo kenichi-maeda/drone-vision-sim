@@ -1,5 +1,10 @@
 # Drone vision simulation
 
+> **Full mission in simulation** (`sim-full-mission` branch): Ken's floor, Madeleine's
+> velocity-hold PID, and the real-drone mission (hover, 360 search, approach, land in front of
+> the target typed in the camera page). How to run it on a Mac or in the dev container:
+> [`docs/sim-full-mission.md`](docs/sim-full-mission.md).
+
 This project is a camera-guided visual-target approach prototype in Duckiematrix.
 The pipeline is camera → stock YOLOv8n COCO detector (`assets/yolov8n.onnx`,
 not fine-tuned) → PX4/MAVROS position setpoints for search, centering, and

@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 from drone_vision.velocity_hold.flow import (
     CameraModel,
+    FlowConfig,
     FlowEstimator,
     camera_to_level,
     intersect_floor,
@@ -189,3 +190,55 @@ def test_invalid_on_blank_floor(camera):
     blank = np.full((camera.height, camera.width), 128, np.uint8)
     est.update(blank, 0.0, HEIGHT)
     assert not est.update(blank, DT, HEIGHT).valid
+
+
+# birdie measures flow on the half-size picture, at 0.30 m and about 15 frames a second.
+BIRDIE_HEIGHT = 0.30
+BIRDIE_DT = 1.0 / 15.0
+
+
+def run_half(camera, floor, rays, end, start=None):
+    """The same flight seen through the half-size picture with birdie's settings."""
+    half = CameraModel.front(50.0, camera.width // 2, camera.height // 2)
+    est = FlowEstimator(half, FlowConfig.for_reduced(2))
+
+    def picture(pose):
+        full = render(camera, floor, rays, height=BIRDIE_HEIGHT, **pose)
+        return cv2.resize(full, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+
+    assert not est.update(picture(start or {}), 0.0, BIRDIE_HEIGHT).valid
+    return est, est.update(picture(end), BIRDIE_DT, BIRDIE_HEIGHT)
+
+
+def test_half_size_hovering_still(camera, floor, pixel_rays):
+    _, r = run_half(camera, floor, pixel_rays, {})
+    assert r.valid and r.num_inliers >= 40
+    assert abs(r.vx) < 0.02 and abs(r.vy) < 0.02
+
+
+def test_half_size_measures_the_approach_speed(camera, floor, pixel_rays):
+    _, r = run_half(camera, floor, pixel_rays, {"x": 0.15 * BIRDIE_DT})
+    assert r.valid
+    assert r.vx == pytest.approx(0.15, abs=0.02) and abs(r.vy) < 0.02
+
+
+def test_half_size_measures_a_slide_to_the_left(camera, floor, pixel_rays):
+    _, r = run_half(camera, floor, pixel_rays, {"y": 0.30 * BIRDIE_DT})
+    assert r.valid
+    assert r.vy == pytest.approx(0.30, abs=0.03) and abs(r.vx) < 0.03
+
+
+def test_half_size_follows_the_search_turn(camera, floor, pixel_rays):
+    _, r = run_half(camera, floor, pixel_rays, {"yaw": 0.45 * BIRDIE_DT})
+    assert r.valid
+    assert r.yaw_rate == pytest.approx(0.45, rel=0.2)
+    assert abs(r.vx) < 0.03 and abs(r.vy) < 0.03
+
+
+def test_forget_starts_a_new_pair(camera, floor, pixel_rays):
+    est, r = run_half(camera, floor, pixel_rays, {"x": 0.01})
+    assert r.valid
+    est.forget()
+    img = cv2.resize(render(camera, floor, pixel_rays, height=BIRDIE_HEIGHT), None, fx=0.5, fy=0.5)
+    assert not est.update(img, 2 * BIRDIE_DT, BIRDIE_HEIGHT).valid
+    assert est.update(img, 3 * BIRDIE_DT, BIRDIE_HEIGHT).valid
