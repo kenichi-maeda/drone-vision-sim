@@ -1,0 +1,1094 @@
+version: 1.0
+ground_tags:
+  map_0/groundtag_301:
+    size: 0.35
+    id: 301
+    family: 36h11
+  map_0/tag_carpet_0:
+    size: 0.223
+    id: 0
+    family: 36h11
+  map_0/tag_carpet_1:
+    size: 0.246
+    id: 1
+    family: 36h11
+  map_0/tag_carpet_2:
+    size: 0.211
+    id: 2
+    family: 36h11
+  map_0/tag_carpet_3:
+    size: 0.251
+    id: 3
+    family: 36h11
+  map_0/tag_carpet_4:
+    size: 0.252
+    id: 4
+    family: 36h11
+  map_0/tag_carpet_5:
+    size: 0.144
+    id: 5
+    family: 36h11
+  map_0/tag_carpet_6:
+    size: 0.22
+    id: 6
+    family: 36h11
+  map_0/tag_carpet_7:
+    size: 0.229
+    id: 7
+    family: 36h11
+  map_0/tag_carpet_8:
+    size: 0.158
+    id: 8
+    family: 36h11
+  map_0/tag_carpet_9:
+    size: 0.203
+    id: 9
+    family: 36h11
+  map_0/tag_carpet_10:
+    size: 0.214
+    id: 10
+    family: 36h11
+  map_0/tag_carpet_11:
+    size: 0.191
+    id: 11
+    family: 36h11
+  map_0/tag_carpet_12:
+    size: 0.151
+    id: 12
+    family: 36h11
+  map_0/tag_carpet_13:
+    size: 0.254
+    id: 13
+    family: 36h11
+  map_0/tag_carpet_14:
+    size: 0.199
+    id: 14
+    family: 36h11
+  map_0/tag_carpet_15:
+    size: 0.193
+    id: 15
+    family: 36h11
+  map_0/tag_carpet_16:
+    size: 0.179
+    id: 16
+    family: 36h11
+  map_0/tag_carpet_17:
+    size: 0.187
+    id: 17
+    family: 36h11
+  map_0/tag_carpet_18:
+    size: 0.197
+    id: 18
+    family: 36h11
+  map_0/tag_carpet_19:
+    size: 0.221
+    id: 19
+    family: 36h11
+  map_0/tag_carpet_20:
+    size: 0.239
+    id: 20
+    family: 36h11
+  map_0/tag_carpet_21:
+    size: 0.194
+    id: 21
+    family: 36h11
+  map_0/tag_carpet_22:
+    size: 0.155
+    id: 22
+    family: 36h11
+  map_0/tag_carpet_23:
+    size: 0.142
+    id: 23
+    family: 36h11
+  map_0/tag_carpet_24:
+    size: 0.159
+    id: 24
+    family: 36h11
+  map_0/tag_carpet_25:
+    size: 0.202
+    id: 25
+    family: 36h11
+  map_0/tag_carpet_26:
+    size: 0.175
+    id: 26
+    family: 36h11
+  map_0/tag_carpet_27:
+    size: 0.145
+    id: 27
+    family: 36h11
+  map_0/tag_carpet_28:
+    size: 0.233
+    id: 28
+    family: 36h11
+  map_0/tag_carpet_29:
+    size: 0.261
+    id: 29
+    family: 36h11
+  map_0/tag_carpet_30:
+    size: 0.185
+    id: 30
+    family: 36h11
+  map_0/tag_carpet_31:
+    size: 0.174
+    id: 31
+    family: 36h11
+  map_0/tag_carpet_32:
+    size: 0.156
+    id: 32
+    family: 36h11
+  map_0/tag_carpet_33:
+    size: 0.245
+    id: 33
+    family: 36h11
+  map_0/tag_carpet_34:
+    size: 0.246
+    id: 34
+    family: 36h11
+  map_0/tag_carpet_35:
+    size: 0.212
+    id: 35
+    family: 36h11
+  map_0/tag_carpet_36:
+    size: 0.193
+    id: 36
+    family: 36h11
+  map_0/tag_carpet_37:
+    size: 0.194
+    id: 37
+    family: 36h11
+  map_0/tag_carpet_38:
+    size: 0.15
+    id: 38
+    family: 36h11
+  map_0/tag_carpet_39:
+    size: 0.263
+    id: 39
+    family: 36h11
+  map_0/tag_carpet_40:
+    size: 0.19
+    id: 40
+    family: 36h11
+  map_0/tag_carpet_41:
+    size: 0.241
+    id: 41
+    family: 36h11
+  map_0/tag_carpet_42:
+    size: 0.255
+    id: 42
+    family: 36h11
+  map_0/tag_carpet_43:
+    size: 0.181
+    id: 43
+    family: 36h11
+  map_0/tag_carpet_44:
+    size: 0.227
+    id: 44
+    family: 36h11
+  map_0/tag_carpet_45:
+    size: 0.252
+    id: 45
+    family: 36h11
+  map_0/tag_carpet_46:
+    size: 0.233
+    id: 46
+    family: 36h11
+  map_0/tag_carpet_47:
+    size: 0.213
+    id: 47
+    family: 36h11
+  map_0/tag_carpet_48:
+    size: 0.208
+    id: 48
+    family: 36h11
+  map_0/tag_carpet_49:
+    size: 0.141
+    id: 49
+    family: 36h11
+  map_0/tag_carpet_50:
+    size: 0.182
+    id: 50
+    family: 36h11
+  map_0/tag_carpet_51:
+    size: 0.215
+    id: 51
+    family: 36h11
+  map_0/tag_carpet_52:
+    size: 0.205
+    id: 52
+    family: 36h11
+  map_0/tag_carpet_53:
+    size: 0.148
+    id: 53
+    family: 36h11
+  map_0/tag_carpet_54:
+    size: 0.254
+    id: 54
+    family: 36h11
+  map_0/tag_carpet_55:
+    size: 0.259
+    id: 55
+    family: 36h11
+  map_0/tag_carpet_56:
+    size: 0.253
+    id: 56
+    family: 36h11
+  map_0/tag_carpet_57:
+    size: 0.228
+    id: 57
+    family: 36h11
+  map_0/tag_carpet_58:
+    size: 0.206
+    id: 58
+    family: 36h11
+  map_0/tag_carpet_59:
+    size: 0.166
+    id: 59
+    family: 36h11
+  map_0/tag_carpet_60:
+    size: 0.164
+    id: 60
+    family: 36h11
+  map_0/tag_carpet_61:
+    size: 0.246
+    id: 61
+    family: 36h11
+  map_0/tag_carpet_62:
+    size: 0.148
+    id: 62
+    family: 36h11
+  map_0/tag_carpet_63:
+    size: 0.269
+    id: 63
+    family: 36h11
+  map_0/tag_carpet_64:
+    size: 0.254
+    id: 64
+    family: 36h11
+  map_0/tag_carpet_65:
+    size: 0.244
+    id: 65
+    family: 36h11
+  map_0/tag_carpet_66:
+    size: 0.187
+    id: 66
+    family: 36h11
+  map_0/tag_carpet_67:
+    size: 0.193
+    id: 67
+    family: 36h11
+  map_0/tag_carpet_68:
+    size: 0.158
+    id: 68
+    family: 36h11
+  map_0/tag_carpet_69:
+    size: 0.25
+    id: 69
+    family: 36h11
+  map_0/tag_carpet_70:
+    size: 0.205
+    id: 70
+    family: 36h11
+  map_0/tag_carpet_71:
+    size: 0.252
+    id: 71
+    family: 36h11
+  map_0/tag_carpet_72:
+    size: 0.214
+    id: 72
+    family: 36h11
+  map_0/tag_carpet_73:
+    size: 0.202
+    id: 73
+    family: 36h11
+  map_0/tag_carpet_74:
+    size: 0.156
+    id: 74
+    family: 36h11
+  map_0/tag_carpet_75:
+    size: 0.257
+    id: 75
+    family: 36h11
+  map_0/tag_carpet_76:
+    size: 0.214
+    id: 76
+    family: 36h11
+  map_0/tag_carpet_77:
+    size: 0.27
+    id: 77
+    family: 36h11
+  map_0/tag_carpet_78:
+    size: 0.238
+    id: 78
+    family: 36h11
+  map_0/tag_carpet_79:
+    size: 0.234
+    id: 79
+    family: 36h11
+  map_0/tag_carpet_80:
+    size: 0.213
+    id: 80
+    family: 36h11
+  map_0/tag_carpet_81:
+    size: 0.231
+    id: 81
+    family: 36h11
+  map_0/tag_carpet_82:
+    size: 0.187
+    id: 82
+    family: 36h11
+  map_0/tag_carpet_83:
+    size: 0.207
+    id: 83
+    family: 36h11
+  map_0/tag_carpet_84:
+    size: 0.243
+    id: 84
+    family: 36h11
+  map_0/tag_carpet_85:
+    size: 0.142
+    id: 85
+    family: 36h11
+  map_0/tag_carpet_86:
+    size: 0.219
+    id: 86
+    family: 36h11
+  map_0/tag_carpet_87:
+    size: 0.191
+    id: 87
+    family: 36h11
+  map_0/tag_carpet_88:
+    size: 0.217
+    id: 88
+    family: 36h11
+  map_0/tag_carpet_89:
+    size: 0.233
+    id: 89
+    family: 36h11
+  map_0/tag_carpet_90:
+    size: 0.247
+    id: 90
+    family: 36h11
+  map_0/tag_carpet_91:
+    size: 0.149
+    id: 91
+    family: 36h11
+  map_0/tag_carpet_92:
+    size: 0.267
+    id: 92
+    family: 36h11
+  map_0/tag_carpet_93:
+    size: 0.17
+    id: 93
+    family: 36h11
+  map_0/tag_carpet_94:
+    size: 0.151
+    id: 94
+    family: 36h11
+  map_0/tag_carpet_95:
+    size: 0.145
+    id: 95
+    family: 36h11
+  map_0/tag_carpet_96:
+    size: 0.251
+    id: 96
+    family: 36h11
+  map_0/tag_carpet_97:
+    size: 0.247
+    id: 97
+    family: 36h11
+  map_0/tag_carpet_98:
+    size: 0.23
+    id: 98
+    family: 36h11
+  map_0/tag_carpet_99:
+    size: 0.237
+    id: 99
+    family: 36h11
+  map_0/tag_carpet_100:
+    size: 0.166
+    id: 100
+    family: 36h11
+  map_0/tag_carpet_101:
+    size: 0.182
+    id: 101
+    family: 36h11
+  map_0/tag_carpet_102:
+    size: 0.163
+    id: 102
+    family: 36h11
+  map_0/tag_carpet_103:
+    size: 0.241
+    id: 103
+    family: 36h11
+  map_0/tag_carpet_104:
+    size: 0.209
+    id: 104
+    family: 36h11
+  map_0/tag_carpet_105:
+    size: 0.215
+    id: 105
+    family: 36h11
+  map_0/tag_carpet_106:
+    size: 0.154
+    id: 106
+    family: 36h11
+  map_0/tag_carpet_107:
+    size: 0.23
+    id: 107
+    family: 36h11
+  map_0/tag_carpet_108:
+    size: 0.2
+    id: 108
+    family: 36h11
+  map_0/tag_carpet_109:
+    size: 0.23
+    id: 109
+    family: 36h11
+  map_0/tag_carpet_110:
+    size: 0.209
+    id: 110
+    family: 36h11
+  map_0/tag_carpet_111:
+    size: 0.174
+    id: 111
+    family: 36h11
+  map_0/tag_carpet_112:
+    size: 0.228
+    id: 112
+    family: 36h11
+  map_0/tag_carpet_113:
+    size: 0.262
+    id: 113
+    family: 36h11
+  map_0/tag_carpet_114:
+    size: 0.256
+    id: 114
+    family: 36h11
+  map_0/tag_carpet_115:
+    size: 0.243
+    id: 115
+    family: 36h11
+  map_0/tag_carpet_116:
+    size: 0.206
+    id: 116
+    family: 36h11
+  map_0/tag_carpet_117:
+    size: 0.212
+    id: 117
+    family: 36h11
+  map_0/tag_carpet_118:
+    size: 0.247
+    id: 118
+    family: 36h11
+  map_0/tag_carpet_119:
+    size: 0.187
+    id: 119
+    family: 36h11
+  map_0/tag_carpet_120:
+    size: 0.223
+    id: 120
+    family: 36h11
+  map_0/tag_carpet_121:
+    size: 0.214
+    id: 121
+    family: 36h11
+  map_0/tag_carpet_122:
+    size: 0.151
+    id: 122
+    family: 36h11
+  map_0/tag_carpet_123:
+    size: 0.142
+    id: 123
+    family: 36h11
+  map_0/tag_carpet_124:
+    size: 0.257
+    id: 124
+    family: 36h11
+  map_0/tag_carpet_125:
+    size: 0.248
+    id: 125
+    family: 36h11
+  map_0/tag_carpet_126:
+    size: 0.197
+    id: 126
+    family: 36h11
+  map_0/tag_carpet_127:
+    size: 0.178
+    id: 127
+    family: 36h11
+  map_0/tag_carpet_128:
+    size: 0.196
+    id: 128
+    family: 36h11
+  map_0/tag_carpet_129:
+    size: 0.233
+    id: 129
+    family: 36h11
+  map_0/tag_carpet_130:
+    size: 0.248
+    id: 130
+    family: 36h11
+  map_0/tag_carpet_131:
+    size: 0.196
+    id: 131
+    family: 36h11
+  map_0/tag_carpet_132:
+    size: 0.253
+    id: 132
+    family: 36h11
+  map_0/tag_carpet_133:
+    size: 0.234
+    id: 133
+    family: 36h11
+  map_0/tag_carpet_134:
+    size: 0.214
+    id: 134
+    family: 36h11
+  map_0/tag_carpet_135:
+    size: 0.18
+    id: 135
+    family: 36h11
+  map_0/tag_carpet_136:
+    size: 0.252
+    id: 136
+    family: 36h11
+  map_0/tag_carpet_137:
+    size: 0.156
+    id: 137
+    family: 36h11
+  map_0/tag_carpet_138:
+    size: 0.168
+    id: 138
+    family: 36h11
+  map_0/tag_carpet_139:
+    size: 0.26
+    id: 139
+    family: 36h11
+  map_0/tag_carpet_140:
+    size: 0.226
+    id: 140
+    family: 36h11
+  map_0/tag_carpet_141:
+    size: 0.236
+    id: 141
+    family: 36h11
+  map_0/tag_carpet_142:
+    size: 0.151
+    id: 142
+    family: 36h11
+  map_0/tag_carpet_143:
+    size: 0.256
+    id: 143
+    family: 36h11
+  map_0/tag_carpet_144:
+    size: 0.232
+    id: 144
+    family: 36h11
+  map_0/tag_carpet_145:
+    size: 0.141
+    id: 145
+    family: 36h11
+  map_0/tag_carpet_146:
+    size: 0.229
+    id: 146
+    family: 36h11
+  map_0/tag_carpet_147:
+    size: 0.141
+    id: 147
+    family: 36h11
+  map_0/tag_carpet_148:
+    size: 0.155
+    id: 148
+    family: 36h11
+  map_0/tag_carpet_149:
+    size: 0.232
+    id: 149
+    family: 36h11
+  map_0/tag_carpet_150:
+    size: 0.227
+    id: 150
+    family: 36h11
+  map_0/tag_carpet_151:
+    size: 0.237
+    id: 151
+    family: 36h11
+  map_0/tag_carpet_152:
+    size: 0.259
+    id: 152
+    family: 36h11
+  map_0/tag_carpet_153:
+    size: 0.143
+    id: 153
+    family: 36h11
+  map_0/tag_carpet_154:
+    size: 0.155
+    id: 154
+    family: 36h11
+  map_0/tag_carpet_155:
+    size: 0.254
+    id: 155
+    family: 36h11
+  map_0/tag_carpet_156:
+    size: 0.181
+    id: 156
+    family: 36h11
+  map_0/tag_carpet_157:
+    size: 0.247
+    id: 157
+    family: 36h11
+  map_0/tag_carpet_158:
+    size: 0.15
+    id: 158
+    family: 36h11
+  map_0/tag_carpet_159:
+    size: 0.266
+    id: 159
+    family: 36h11
+  map_0/tag_carpet_160:
+    size: 0.157
+    id: 160
+    family: 36h11
+  map_0/tag_carpet_161:
+    size: 0.178
+    id: 161
+    family: 36h11
+  map_0/tag_carpet_162:
+    size: 0.264
+    id: 162
+    family: 36h11
+  map_0/tag_carpet_163:
+    size: 0.227
+    id: 163
+    family: 36h11
+  map_0/tag_carpet_164:
+    size: 0.183
+    id: 164
+    family: 36h11
+  map_0/tag_carpet_165:
+    size: 0.159
+    id: 165
+    family: 36h11
+  map_0/tag_carpet_166:
+    size: 0.256
+    id: 166
+    family: 36h11
+  map_0/tag_carpet_167:
+    size: 0.199
+    id: 167
+    family: 36h11
+  map_0/tag_carpet_168:
+    size: 0.238
+    id: 168
+    family: 36h11
+  map_0/tag_carpet_169:
+    size: 0.249
+    id: 169
+    family: 36h11
+  map_0/tag_carpet_170:
+    size: 0.205
+    id: 170
+    family: 36h11
+  map_0/tag_carpet_171:
+    size: 0.213
+    id: 171
+    family: 36h11
+  map_0/tag_carpet_172:
+    size: 0.248
+    id: 172
+    family: 36h11
+  map_0/tag_carpet_173:
+    size: 0.259
+    id: 173
+    family: 36h11
+  map_0/tag_carpet_174:
+    size: 0.156
+    id: 174
+    family: 36h11
+  map_0/tag_carpet_175:
+    size: 0.163
+    id: 175
+    family: 36h11
+  map_0/tag_carpet_176:
+    size: 0.207
+    id: 176
+    family: 36h11
+  map_0/tag_carpet_177:
+    size: 0.235
+    id: 177
+    family: 36h11
+  map_0/tag_carpet_178:
+    size: 0.268
+    id: 178
+    family: 36h11
+  map_0/tag_carpet_179:
+    size: 0.175
+    id: 179
+    family: 36h11
+  map_0/tag_carpet_180:
+    size: 0.144
+    id: 180
+    family: 36h11
+  map_0/tag_carpet_181:
+    size: 0.25
+    id: 181
+    family: 36h11
+  map_0/tag_carpet_182:
+    size: 0.238
+    id: 182
+    family: 36h11
+  map_0/tag_carpet_183:
+    size: 0.201
+    id: 183
+    family: 36h11
+  map_0/tag_carpet_184:
+    size: 0.182
+    id: 184
+    family: 36h11
+  map_0/tag_carpet_185:
+    size: 0.178
+    id: 185
+    family: 36h11
+  map_0/tag_carpet_186:
+    size: 0.241
+    id: 186
+    family: 36h11
+  map_0/tag_carpet_187:
+    size: 0.186
+    id: 187
+    family: 36h11
+  map_0/tag_carpet_188:
+    size: 0.219
+    id: 188
+    family: 36h11
+  map_0/tag_carpet_189:
+    size: 0.186
+    id: 189
+    family: 36h11
+  map_0/tag_carpet_190:
+    size: 0.175
+    id: 190
+    family: 36h11
+  map_0/tag_carpet_191:
+    size: 0.196
+    id: 191
+    family: 36h11
+  map_0/tag_carpet_192:
+    size: 0.151
+    id: 192
+    family: 36h11
+  map_0/tag_carpet_193:
+    size: 0.167
+    id: 193
+    family: 36h11
+  map_0/tag_carpet_194:
+    size: 0.252
+    id: 194
+    family: 36h11
+  map_0/tag_carpet_195:
+    size: 0.239
+    id: 195
+    family: 36h11
+  map_0/tag_carpet_196:
+    size: 0.214
+    id: 196
+    family: 36h11
+  map_0/tag_carpet_197:
+    size: 0.269
+    id: 197
+    family: 36h11
+  map_0/tag_carpet_198:
+    size: 0.193
+    id: 198
+    family: 36h11
+  map_0/tag_carpet_199:
+    size: 0.215
+    id: 199
+    family: 36h11
+  map_0/tag_carpet_200:
+    size: 0.224
+    id: 200
+    family: 36h11
+  map_0/tag_carpet_201:
+    size: 0.258
+    id: 201
+    family: 36h11
+  map_0/tag_carpet_202:
+    size: 0.169
+    id: 202
+    family: 36h11
+  map_0/tag_carpet_203:
+    size: 0.142
+    id: 203
+    family: 36h11
+  map_0/tag_carpet_204:
+    size: 0.202
+    id: 204
+    family: 36h11
+  map_0/tag_carpet_205:
+    size: 0.146
+    id: 205
+    family: 36h11
+  map_0/tag_carpet_206:
+    size: 0.204
+    id: 206
+    family: 36h11
+  map_0/tag_carpet_207:
+    size: 0.24
+    id: 207
+    family: 36h11
+  map_0/tag_carpet_208:
+    size: 0.222
+    id: 208
+    family: 36h11
+  map_0/tag_carpet_209:
+    size: 0.167
+    id: 209
+    family: 36h11
+  map_0/tag_carpet_210:
+    size: 0.255
+    id: 210
+    family: 36h11
+  map_0/tag_carpet_211:
+    size: 0.199
+    id: 211
+    family: 36h11
+  map_0/tag_carpet_212:
+    size: 0.172
+    id: 212
+    family: 36h11
+  map_0/tag_carpet_213:
+    size: 0.256
+    id: 213
+    family: 36h11
+  map_0/tag_carpet_214:
+    size: 0.233
+    id: 214
+    family: 36h11
+  map_0/tag_carpet_215:
+    size: 0.215
+    id: 215
+    family: 36h11
+  map_0/tag_carpet_216:
+    size: 0.188
+    id: 216
+    family: 36h11
+  map_0/tag_carpet_217:
+    size: 0.198
+    id: 217
+    family: 36h11
+  map_0/tag_carpet_218:
+    size: 0.163
+    id: 218
+    family: 36h11
+  map_0/tag_carpet_219:
+    size: 0.262
+    id: 219
+    family: 36h11
+  map_0/tag_carpet_220:
+    size: 0.239
+    id: 220
+    family: 36h11
+  map_0/tag_carpet_221:
+    size: 0.19
+    id: 221
+    family: 36h11
+  map_0/tag_carpet_222:
+    size: 0.258
+    id: 222
+    family: 36h11
+  map_0/tag_carpet_223:
+    size: 0.186
+    id: 223
+    family: 36h11
+  map_0/tag_carpet_224:
+    size: 0.184
+    id: 224
+    family: 36h11
+  map_0/tag_carpet_225:
+    size: 0.152
+    id: 225
+    family: 36h11
+  map_0/tag_carpet_226:
+    size: 0.19
+    id: 226
+    family: 36h11
+  map_0/tag_carpet_227:
+    size: 0.211
+    id: 227
+    family: 36h11
+  map_0/tag_carpet_228:
+    size: 0.161
+    id: 228
+    family: 36h11
+  map_0/tag_carpet_229:
+    size: 0.228
+    id: 229
+    family: 36h11
+  map_0/tag_carpet_230:
+    size: 0.251
+    id: 230
+    family: 36h11
+  map_0/tag_carpet_231:
+    size: 0.221
+    id: 231
+    family: 36h11
+  map_0/tag_carpet_232:
+    size: 0.229
+    id: 232
+    family: 36h11
+  map_0/tag_carpet_233:
+    size: 0.188
+    id: 233
+    family: 36h11
+  map_0/tag_carpet_234:
+    size: 0.236
+    id: 234
+    family: 36h11
+  map_0/tag_carpet_235:
+    size: 0.156
+    id: 235
+    family: 36h11
+  map_0/tag_carpet_236:
+    size: 0.229
+    id: 236
+    family: 36h11
+  map_0/tag_carpet_237:
+    size: 0.212
+    id: 237
+    family: 36h11
+  map_0/tag_carpet_238:
+    size: 0.225
+    id: 238
+    family: 36h11
+  map_0/tag_carpet_239:
+    size: 0.258
+    id: 239
+    family: 36h11
+  map_0/tag_carpet_240:
+    size: 0.178
+    id: 240
+    family: 36h11
+  map_0/tag_carpet_241:
+    size: 0.229
+    id: 241
+    family: 36h11
+  map_0/tag_carpet_242:
+    size: 0.213
+    id: 242
+    family: 36h11
+  map_0/tag_carpet_243:
+    size: 0.15
+    id: 243
+    family: 36h11
+  map_0/tag_carpet_244:
+    size: 0.142
+    id: 244
+    family: 36h11
+  map_0/tag_carpet_245:
+    size: 0.218
+    id: 245
+    family: 36h11
+  map_0/tag_carpet_246:
+    size: 0.146
+    id: 246
+    family: 36h11
+  map_0/tag_carpet_247:
+    size: 0.212
+    id: 247
+    family: 36h11
+  map_0/tag_carpet_248:
+    size: 0.159
+    id: 248
+    family: 36h11
+  map_0/tag_carpet_249:
+    size: 0.234
+    id: 249
+    family: 36h11
+  map_0/tag_carpet_250:
+    size: 0.194
+    id: 250
+    family: 36h11
+  map_0/tag_carpet_251:
+    size: 0.208
+    id: 251
+    family: 36h11
+  map_0/tag_carpet_252:
+    size: 0.254
+    id: 252
+    family: 36h11
+  map_0/tag_carpet_253:
+    size: 0.18
+    id: 253
+    family: 36h11
+  map_0/tag_carpet_254:
+    size: 0.145
+    id: 254
+    family: 36h11
+  map_0/tag_carpet_255:
+    size: 0.229
+    id: 255
+    family: 36h11
+  map_0/tag_carpet_256:
+    size: 0.154
+    id: 256
+    family: 36h11
+  map_0/tag_carpet_257:
+    size: 0.172
+    id: 257
+    family: 36h11
+  map_0/tag_carpet_258:
+    size: 0.175
+    id: 258
+    family: 36h11
+  map_0/tag_carpet_259:
+    size: 0.143
+    id: 259
+    family: 36h11
+  map_0/tag_carpet_260:
+    size: 0.261
+    id: 260
+    family: 36h11
+  map_0/tag_carpet_261:
+    size: 0.252
+    id: 261
+    family: 36h11
+  map_0/tag_carpet_262:
+    size: 0.246
+    id: 262
+    family: 36h11
+  map_0/tag_carpet_263:
+    size: 0.237
+    id: 263
+    family: 36h11
+  map_0/tag_carpet_264:
+    size: 0.218
+    id: 264
+    family: 36h11
+  map_0/tag_carpet_265:
+    size: 0.201
+    id: 265
+    family: 36h11
+  map_0/tag_carpet_266:
+    size: 0.199
+    id: 266
+    family: 36h11
+  map_0/tag_carpet_267:
+    size: 0.177
+    id: 267
+    family: 36h11
+  map_0/tag_carpet_268:
+    size: 0.174
+    id: 268
+    family: 36h11
+  map_0/tag_carpet_269:
+    size: 0.154
+    id: 269
+    family: 36h11
+  map_0/tag_carpet_270:
+    size: 0.244
+    id: 270
+    family: 36h11
+  map_0/tag_carpet_271:
+    size: 0.159
+    id: 271
+    family: 36h11
