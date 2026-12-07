@@ -246,7 +246,7 @@ class DuckMission:
         if centered:
             self.best_heading = yaw
             return self._fly("approach", toward, self.APPROACH_MPS, dt, yaw)
-        if lock:
+        if lock or self.code == 4:  # at the edge: still turn toward it to bring it back in
             return self._fly("center", toward, 0.0, dt, yaw)
         remain = wrap(self.best_heading - yaw)
         if abs(remain) > self.RETURN_STOP_RAD:

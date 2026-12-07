@@ -1,17 +1,34 @@
 #!/usr/bin/env python3
-"""Live OpenCV view of the birdie camera.
+"""Live OpenCV view of the drone camera, and the flight target picker.
 
 Frames come from the drone rosbridge at ws://127.0.0.1:9001, topic
-/birdie/camera_node/image/compressed. YOLOE names a rubber duck or a
-doll, with a confidence. HSV thresholds still measure the color inside
-that box, and a yellow duck the detector misses is named from its beak.
+/<robot>/camera_node/image/compressed. YOLOE names the objects in DV_OBJECTS
+(open vocabulary: typing a new name in the page adds it). The object typed in
+the page is the flight target: its box is published on /drone_vision/yolo_detection
+for the flight script. HSV thresholds still measure the color inside each box,
+and a yellow duck the detector misses is named from its beak.
+
+Settings (environment variables), with the birdie defaults:
+  DV_ROBOT=birdie               robot name in the topic names
+  DV_BRIDGE=ws://127.0.0.1:9001 rosbridge
+  DV_BRIDGE_HOST=               host name for a virtual robot's gateway (<robot>.local); empty for birdie
+  DV_HEIGHT_TOPIC=/<robot>/altitude_node/altitude
+  DV_OBJECTS="rubber duck,doll" what the detector looks for at start
+  DV_TARGET="rubber duck"       flight target at start
+  DV_STOP_H="rubber duck:64"    box height in px that means "close" (stop and land), per object
+  DV_STOP_H_DEFAULT=64          the same for any other object
+  DV_MAX_FRAME_AGE_MS=400       drop older frames; 0 keeps every frame (sim, or a laptop clock that is off)
+  DV_DETECT_HZ=0                most detector runs a second; 0 is as fast as it goes. In the sim the
+                                detector shares the CPU with the simulator and PX4, so cap it there.
 """
 
 import base64
 import fcntl
 import json
 import math
+import os
 import socket
+import struct
 import termios
 import threading
 import time
@@ -25,20 +42,92 @@ import torch
 from ultralytics import YOLOE
 from websocket import WebSocketTimeoutException, create_connection
 
-HOST = "127.0.0.1"
-PORT = 8091
-BRIDGE = "ws://127.0.0.1:9001"
-TOPIC = "/birdie/camera_node/image/compressed"
+def _env_list(name, default):
+    return [" ".join(part.strip().lower().split()) for part in os.environ.get(name, default).split(",") if part.strip()]
+
+
+HOST = os.environ.get("DV_HOST", "127.0.0.1")
+PORT = int(os.environ.get("DV_PORT", "8091"))
+ROBOT = os.environ.get("DV_ROBOT", "birdie")
+BRIDGE = os.environ.get("DV_BRIDGE", "ws://127.0.0.1:9001")
+# A virtual robot's port 9001 is a gateway that routes by host name (<robot>.local).
+# Empty (the real drone, through the SSH tunnel) sends the plain host.
+BRIDGE_HOST = os.environ.get("DV_BRIDGE_HOST", "")
+
+
+def bridge_connect():
+    """Open a rosbridge websocket, with the gateway's host name when one is set."""
+    options = {"timeout": 8}
+    if BRIDGE_HOST:
+        options["host"] = BRIDGE_HOST
+    return create_connection(BRIDGE, **options)
+
+
+# Sim only: Fly to also asks the waiting mission script to arm and fly. The request goes out
+# as "fly" on /drone_vision/flight_request for a couple of seconds (rosbridge service calls
+# get no answer through the virtual robot's gateway, so the script arms itself).
+ARM_ON_FLY = os.environ.get("DV_ARM_ON_FLY", "0") == "1"
+fly_until = 0.0
+
+
+def arm_for_flight():
+    """Ask the mission to arm when the drone is disarmed on the ground. Returns a short note."""
+    global fly_until
+    with state_lock:
+        armed, height = flight_state.get("armed"), flight_state.get("height")
+        stamp = flight_state["seen"].get("state")
+    if stamp is None or time.time() - stamp > 3.0:
+        return "no fly request: no flight controller state"
+    if armed:
+        return "no fly request: already armed"
+    if height is not None and height > 0.1:
+        return f"no fly request: height {height:.2f} m, not on the ground"
+    fly_until = time.time() + 2.0
+    return "fly request sent"
+TOPIC = f"/{ROBOT}/camera_node/image/compressed"
+HEIGHT_TOPIC = os.environ.get("DV_HEIGHT_TOPIC", f"/{ROBOT}/altitude_node/altitude")
+# A frame older than this is dropped. The age is the laptop clock minus the
+# drone's stamp, so a laptop clock that runs fast makes every frame look old.
+MAX_FRAME_AGE_MS = float(os.environ.get("DV_MAX_FRAME_AGE_MS", "400"))
+DETECT_HZ = float(os.environ.get("DV_DETECT_HZ", "0"))
 ROOT = Path(__file__).resolve().parent
 MODEL_PATH = ROOT / "yoloe-11s-seg.pt"
-OPEN_NAMES = ["rubber duck", "doll"]
-OPEN_CONF = 0.25
-# The first real flight uses the rubber duck. The doll stays visible, but it
-# is not the target of that flight.
-PRIMARY_OBJECTS = ("rubber duck",)
-FLIGHT_TARGET = "rubber duck"
+OPEN_NAMES = _env_list("DV_OBJECTS", "rubber duck,doll")
+OPEN_CONF = float(os.environ.get("DV_OPEN_CONF", "0.25"))  # YOLOE confidence threshold
+# The flight target is what the page's box says; it starts as DV_TARGET.
+FLIGHT_TARGET = (_env_list("DV_TARGET", "rubber duck") or ["rubber duck"])[0]
+if FLIGHT_TARGET not in OPEN_NAMES:
+    OPEN_NAMES.append(FLIGHT_TARGET)
+# Bumped when a typed name is added, so the detector is prompted again.
+open_names_version = 0
 # A duck smaller than this is too far away for the lock to survive a flight.
 DUCK_MIN_H = 48
+# A duck this tall is at the stopping distance. The drone stops there, then
+# lands. The rule used to be 260 px, a duck 8 cm from the lens. From 0.3 m up
+# a duck on the floor is never nearer than about 0.25 m, so that never
+# happened, and on 2026-12-03 the drone flew into the duck. That hop began its
+# approach with the duck about 48 px tall, 0.6 m or more away. 64 px is three
+# quarters of that distance. Confirm the number with the duck on a table.
+DUCK_STOP_H = 64
+# Stop heights for other objects. A bigger object reaches a given box height
+# from farther away, so each object has its own number. The "too far" height
+# is three quarters of it, as for the duck.
+STOP_H = {"rubber duck": DUCK_STOP_H}
+for _pair in _env_list("DV_STOP_H", ""):
+    _name, _, _px = _pair.rpartition(":")
+    if _name and _px.strip().isdigit():
+        STOP_H[_name.strip()] = int(_px)
+STOP_H_DEFAULT = int(os.environ.get("DV_STOP_H_DEFAULT", str(DUCK_STOP_H)))
+
+
+def stop_h(name):
+    """Box height in px at which this object is close: the drone stops and lands."""
+    return STOP_H.get(name, STOP_H_DEFAULT)
+
+
+def min_h(name):
+    """Smaller than this, the object is too far for the lock to survive a flight."""
+    return DUCK_MIN_H if name == "rubber duck" else int(round(0.75 * stop_h(name)))
 # Keep the last good box briefly so one missed frame does not drop the target.
 DUCK_HOLD_S = 0.8
 PRIMARY_ALIASES = {
@@ -134,6 +223,15 @@ rect_cy = 320.0
 state_lock = threading.Lock()
 flight_lock = threading.Lock()
 flight_msg = None
+flight_state = {
+    "armed": None,
+    "mode": None,
+    "status": None,
+    "voltage": None,
+    "percent": None,
+    "height": None,
+    "seen": {},
+}
 DUCK_CLASS_ID = 32.0
 latest_jpeg = None
 latest_bgr = None
@@ -142,8 +240,20 @@ camera_ok = False
 model_ready = False
 infer_fps = 0.0
 camera_fps = 0.0
+skipped_frames = 0
 frame_id = 0
+last_frame_at = 0.0
+# rosbridge "cbor-raw" hands over the serialized ROS message untouched. The JSON
+# path made rosbridge print every 36 KB frame as text first, which held the
+# picture to about 12 frames a second, 370 ms late. "json" is the old path.
+CAMERA_ENCODING = os.environ.get("CAMERA_ENCODING", "cbor-raw")
+CAMERA_THROTTLE_MS = int(os.environ.get("CAMERA_THROTTLE_MS", "20"))
 target_name = FLIGHT_TARGET
+
+
+def current_target():
+    """The flight target: the typed object, or DV_TARGET while the box is empty."""
+    return target_name or FLIGHT_TARGET
 detections = []
 matched = False
 scene_classes = []
@@ -287,35 +397,122 @@ def pending_bytes(ws):
         return 0
 
 
-def publish_age_ms(raw):
-    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+def cbor_item(buf, pos=0):
+    """Decode one CBOR item at pos. Returns (value, next position).
+
+    Covers what a rosbridge cbor-raw publish holds: maps, arrays, text, byte
+    strings, integers, floats, and tags.
+    """
+    first = buf[pos]
+    major, info = first >> 5, first & 31
+    pos += 1
+    if major == 7:
+        if info == 27:
+            return struct.unpack_from(">d", buf, pos)[0], pos + 8
+        if info == 26:
+            return struct.unpack_from(">f", buf, pos)[0], pos + 4
+        if info == 25:
+            return struct.unpack_from(">e", buf, pos)[0], pos + 2
+        return {20: False, 21: True}.get(info), pos
+    if info < 24:
+        value = info
+    elif info == 24:
+        value, pos = buf[pos], pos + 1
+    elif info == 25:
+        value, pos = struct.unpack_from(">H", buf, pos)[0], pos + 2
+    elif info == 26:
+        value, pos = struct.unpack_from(">I", buf, pos)[0], pos + 4
+    elif info == 27:
+        value, pos = struct.unpack_from(">Q", buf, pos)[0], pos + 8
+    else:
+        raise ValueError("unsupported CBOR length")
+    if major == 0:
+        return value, pos
+    if major == 1:
+        return -1 - value, pos
+    if major == 2:
+        return bytes(buf[pos:pos + value]), pos + value
+    if major == 3:
+        return bytes(buf[pos:pos + value]).decode("utf-8", "replace"), pos + value
+    if major == 4:
+        items = []
+        for _ in range(value):
+            item, pos = cbor_item(buf, pos)
+            items.append(item)
+        return items, pos
+    if major == 5:
+        pairs = {}
+        for _ in range(value):
+            key, pos = cbor_item(buf, pos)
+            pairs[key], pos = cbor_item(buf, pos)
+        return pairs, pos
+    return cbor_item(buf, pos)  # major 6: a tag, keep the tagged value
+
+
+def cdr_compressed_image(cdr):
+    """(stamp in seconds, JPEG bytes) from a serialized sensor_msgs/CompressedImage."""
+    order = "<" if cdr[1] == 1 else ">"
+    pos = 4  # encapsulation header; alignment counts from here
+    sec, nanosec = struct.unpack_from(order + "iI", cdr, pos)
+    pos += 8
+    for _ in range(2):  # frame_id, then format
+        length = struct.unpack_from(order + "I", cdr, pos)[0]
+        pos += 4 + length
+        pos += -(pos - 4) % 4
+    length = struct.unpack_from(order + "I", cdr, pos)[0]
+    pos += 4
+    if length <= 0 or pos + length > len(cdr):
+        raise ValueError("bad image length")
+    return sec + nanosec / 1e9, bytes(cdr[pos:pos + length])
+
+
+def read_camera_message(raw):
+    """(stamp in seconds or None, JPEG bytes) from one rosbridge message, or None.
+
+    A binary frame is a cbor-raw publish. A text frame is the JSON form.
+    """
     try:
-        msg = json.loads(text)
-    except json.JSONDecodeError:
+        if isinstance(raw, (bytes, bytearray)):
+            msg, _ = cbor_item(raw)
+            if msg.get("op") != "publish":
+                return None
+            return cdr_compressed_image(msg["msg"]["bytes"])
+        msg = json.loads(raw)
+        if msg.get("op") != "publish":
+            return None
+        body = msg["msg"]
+        stamp = body.get("header", {}).get("stamp", {})
+        seconds = None
+        if stamp.get("sec") is not None:
+            seconds = stamp["sec"] + stamp.get("nanosec", 0) / 1e9
+        return seconds, decode_image_data(body["data"])
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, struct.error):
         return None
-    if msg.get("op") != "publish":
+
+
+def frame_age_ms(frame):
+    if frame is None or frame[0] is None:
         return None
-    stamp = msg.get("msg", {}).get("header", {}).get("stamp", {})
-    if stamp.get("sec") is None:
-        return None
-    return (time.time() - (stamp["sec"] + stamp.get("nanosec", 0) / 1e9)) * 1000.0
+    return (time.time() - frame[0]) * 1000.0
 
 
 def latest_socket_message(ws):
     """Keep the newest camera message and drop a backlog.
 
-    Closing the subscription makes the camera driver stop, so stale frames
-    are discarded here. A frame older than 400 ms is not shown. The next
-    read uses a short timeout so a half-arrived frame is not started.
+    The subscription stays open and stale frames are discarded here. A frame
+    older than 400 ms is not shown. The next read uses a short timeout so a
+    half-arrived frame is not started. Returns (stamp, JPEG) or None.
     """
-    raw = ws.recv()
+    global skipped_frames
+    frame = read_camera_message(ws.recv())
     ws.settimeout(0.02)
     skipped = 0
     try:
         for _ in range(300):
-            age = publish_age_ms(raw)
-            stale = age is not None and age > 400
-            if not stale and pending_bytes(ws) < 40000:
+            age = frame_age_ms(frame)
+            stale = age is not None and 0 < MAX_FRAME_AGE_MS < age
+            # One whole frame is about 38 KB, so less than that is a frame still arriving.
+            if not stale and pending_bytes(ws) < 30000:
                 break
             try:
                 nxt = ws.recv()
@@ -323,51 +520,189 @@ def latest_socket_message(ws):
                 break
             if not nxt:
                 break
-            raw = nxt
+            frame = read_camera_message(nxt)
             skipped += 1
     finally:
         ws.settimeout(8)
-    if skipped:
-        print(f"skipped {skipped} old camera frames", flush=True)
-    return raw
+    skipped_frames += skipped
+    return frame
 
 
-def camera_loop():
-    global latest_jpeg, latest_bgr, annotated_jpeg, camera_ok, camera_fps, frame_id
+def note_flight(key, **fields):
+    with state_lock:
+        flight_state.update(fields)
+        flight_state["seen"][key] = time.time()
+
+
+def flight_snapshot():
+    """One line for the page: arm, mode, heartbeat, pack, and height."""
+    now = time.time()
+    with state_lock:
+        data = {key: flight_state.get(key) for key in ("armed", "mode", "status", "voltage", "percent", "height")}
+        seen = dict(flight_state["seen"])
+        picture = now - last_frame_at <= 1.5
+
+    def fresh(key, limit):
+        stamp = seen.get(key)
+        return stamp is not None and now - stamp <= limit
+
+    armed = data["armed"] if fresh("state", 3.0) else None
+    mode = data["mode"] if fresh("state", 3.0) else None
+    status = data["status"] if fresh("state", 3.0) else None
+    voltage = data["voltage"] if fresh("battery", 5.0) else None
+    percent = data["percent"] if fresh("battery", 5.0) else None
+    height = data["height"] if fresh("height", 2.0) else None
+    # Without a live picture the drone cannot hold position or see the duck.
+    ready = (armed is False and mode == "STABILIZED" and status == 3 and voltage is not None
+             and height is not None and picture)
+    if armed is False:
+        arm_text = "DISARMED"
+    elif armed is True:
+        arm_text = "ARMED"
+    else:
+        arm_text = "arm --"
+    if voltage is None:
+        battery_text = "battery --"
+    elif percent is None:
+        battery_text = f"{voltage:.2f} V"
+    else:
+        battery_text = f"{voltage:.2f} V, {percent:.0f}%"
+    line = "  ".join((
+        arm_text,
+        mode or "mode --",
+        f"status {status}" if status is not None else "status --",
+        battery_text,
+        f"height {height:.2f} m" if height is not None else "height --",
+    ))
+    if not picture:
+        line += "  NO CAMERA"
+    return {
+        "ready": ready,
+        "line": line,
+        "armed": armed,
+        "mode": mode,
+        "status": status,
+        "voltage": None if voltage is None else round(voltage, 2),
+        "percent": None if percent is None else round(percent),
+        "height": None if height is None else round(height, 2),
+    }
+
+
+def paint_flight(view):
+    info = flight_snapshot()
+    width = view.shape[1]
+    cv2.rectangle(view, (0, 0), (width, 58), (16, 16, 16), -1)
+    if info["status"] == 8:
+        color = (40, 40, 220)
+    elif info["ready"]:
+        color = (120, 210, 140)
+    elif info["armed"]:
+        color = (40, 170, 255)
+    else:
+        color = (180, 180, 180)
+    parts = info["line"].split("  ")
+    line1 = "  ".join(parts[:3])
+    line2 = "  ".join(parts[3:])
+    if info["ready"]:
+        line1 = "READY  " + line1
+    cv2.putText(view, line1, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+    cv2.putText(view, line2, (8, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+    return info
+
+
+def flight_status_loop():
+    """Second rosbridge connection. The camera socket stays on the image only."""
+    topics = ("/mavros/state", "/mavros/battery", HEIGHT_TOPIC)
     while True:
         ws = None
         try:
-            ws = create_connection(BRIDGE, timeout=8)
+            ws = bridge_connect()
             ws.settimeout(8)
-            try:
-                ws.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
-            ws.send(json.dumps({
-                "op": "subscribe",
-                "topic": TOPIC,
-                "queue_length": 1,
-                "throttle_rate": 120,
-            }))
-            print("camera subscribed", flush=True)
-            window_start = time.time()
-            window_count = 0
+            for topic in topics:
+                ws.send(json.dumps({
+                    "op": "subscribe",
+                    "topic": topic,
+                    "queue_length": 1,
+                    "throttle_rate": 200,
+                }))
+            print("flight status subscribed", flush=True)
             while True:
-                try:
-                    raw = latest_socket_message(ws)
-                except WebSocketTimeoutException:
-                    raise TimeoutError("camera stream stalled")
+                raw = ws.recv()
                 if isinstance(raw, bytes):
                     raw = raw.decode("utf-8", "replace")
                 msg = json.loads(raw)
                 if msg.get("op") != "publish":
                     continue
-                jpg = decode_image_data(msg["msg"]["data"])
-                stamp = msg["msg"].get("header", {}).get("stamp", {})
-                frame_age_ms = None
-                if stamp.get("sec") is not None:
-                    frame_age_ms = (time.time() - (stamp["sec"] + stamp.get("nanosec", 0) / 1e9)) * 1000.0
-                if frame_age_ms is not None and frame_age_ms > 400:
+                topic = msg.get("topic")
+                body = msg.get("msg") or {}
+                if topic == "/mavros/state":
+                    note_flight(
+                        "state",
+                        armed=bool(body.get("armed")),
+                        mode=body.get("mode") or None,
+                        status=body.get("system_status"),
+                    )
+                elif topic == "/mavros/battery":
+                    voltage = body.get("voltage")
+                    percent = body.get("percentage")
+                    if not isinstance(voltage, (int, float)) or voltage <= 0:
+                        continue
+                    shown = None
+                    if isinstance(percent, (int, float)) and percent >= 0:
+                        shown = percent * 100.0 if percent <= 1 else percent
+                    note_flight("battery", voltage=float(voltage), percent=shown)
+                elif topic == HEIGHT_TOPIC:
+                    height = body.get("range")
+                    if isinstance(height, (int, float)) and height >= 0:
+                        note_flight("height", height=float(height))
+        except Exception as exc:
+            print("flight status reconnect:", exc, flush=True)
+            time.sleep(1)
+        finally:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+
+def camera_loop():
+    global latest_jpeg, latest_bgr, annotated_jpeg, camera_ok, camera_fps, frame_id, last_frame_at
+    global skipped_frames
+    while True:
+        ws = None
+        try:
+            ws = bridge_connect()
+            ws.settimeout(8)
+            try:
+                ws.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            request = {
+                "op": "subscribe",
+                "topic": TOPIC,
+                "queue_length": 1,
+                "throttle_rate": CAMERA_THROTTLE_MS,
+            }
+            if CAMERA_ENCODING != "json":
+                request["compression"] = CAMERA_ENCODING
+            ws.send(json.dumps(request))
+            print(f"camera subscribed, {CAMERA_ENCODING}, every {CAMERA_THROTTLE_MS} ms", flush=True)
+            window_start = time.time()
+            window_count = 0
+            while True:
+                try:
+                    frame = latest_socket_message(ws)
+                except WebSocketTimeoutException:
+                    with state_lock:
+                        camera_ok = False
+                    print("camera idle, keeping the subscription", flush=True)
+                    continue
+                if frame is None:
+                    continue
+                jpg = frame[1]
+                age_ms = frame_age_ms(frame)
+                if age_ms is not None and 0 < MAX_FRAME_AGE_MS < age_ms:
                     continue
                 decoded = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
                 if decoded is None:
@@ -375,8 +710,9 @@ def camera_loop():
                 started = time.perf_counter()
                 clean = prepare_frame(decoded)
                 track_duck(clean)
+                target = current_target()
                 with state_lock:
-                    duck = next((item for item in detections if item["name"] == "rubber duck"), None)
+                    duck = next((item for item in detections if item["name"] == target), None)
                     duck = dict(duck) if duck else None
                 note_flight_target(duck, clean.shape[1], clean.shape[0])
                 with state_lock:
@@ -386,6 +722,7 @@ def camera_loop():
                     wanted = target_name
                 view = clean.copy()
                 paint_detections(view, overlay, wanted)
+                paint_flight(view)
                 ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
                 prepare_ms = (time.perf_counter() - started) * 1000.0
                 window_count += 1
@@ -395,13 +732,15 @@ def camera_loop():
                     fps = window_count / (now - window_start)
                     window_count = 0
                     window_start = now
-                    age = f", frame age {frame_age_ms:.0f} ms" if frame_age_ms is not None else ""
-                    print(f"camera {fps:.0f} fps, prepare {prepare_ms:.1f} ms{age}", flush=True)
+                    age = f", frame age {age_ms:.0f} ms" if age_ms is not None else ""
+                    dropped, skipped_frames = skipped_frames, 0
+                    print(f"camera {fps:.0f} fps, prepare {prepare_ms:.1f} ms{age}, skipped {dropped}", flush=True)
                 if not ok:
                     continue
                 with state_lock:
                     annotated_jpeg = buf.tobytes()
                     frame_id += 1
+                    last_frame_at = time.time()
                     camera_ok = True
                     if fps is not None:
                         camera_fps = fps
@@ -416,6 +755,44 @@ def camera_loop():
                     ws.close()
                 except Exception:
                     pass
+
+
+def current_frame():
+    """The newest annotated frame. A frozen picture is marked, so it is not read as live."""
+    with state_lock:
+        jpg = annotated_jpeg
+        age = time.time() - last_frame_at
+    if not jpg:
+        return blank_frame("waiting for camera")
+    if age <= 2.0:
+        return jpg
+    view = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if view is None:
+        return jpg
+    mark_stopped(view, age)
+    ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+    return buf.tobytes() if ok else jpg
+
+
+def mark_stopped(view, age):
+    """Dim a frozen picture and write the notice across its middle.
+
+    The Mission Control camera block crops the top and bottom of this tall
+    picture, so a notice at the top edge is cut off there.
+    """
+    height, width = view.shape[:2]
+    view[:] = (view * 0.35).astype(np.uint8)
+    middle = height // 2
+    cv2.rectangle(view, (0, middle - 46), (width, middle + 46), (30, 30, 190), -1)
+    lines = (
+        ("CAMERA STOPPED", 1.0, 2, middle - 8),
+        (f"no picture for {age:.0f} s. Do not arm.", 0.6, 1, middle + 28),
+    )
+    for text, scale, thick, baseline in lines:
+        size = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)[0]
+        left = max(4, (width - size[0]) // 2)
+        cv2.putText(view, text, (left, baseline), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), thick,
+                    cv2.LINE_AA)
 
 
 def blank_frame(text):
@@ -485,19 +862,21 @@ def looks_like_duck(frame, item):
 
 
 def duck_flight_range(record):
-    """Whether a locked duck is big enough, and still inside the picture.
+    """Whether a locked duck is big enough, still inside the picture, or close.
 
     Too far and the beak drops out between frames. Touching the border means
-    the next move will lose it. Too close and the yellow body fills the lens.
+    the next move will lose it. Close is the stopping distance: the drone
+    stops and lands. A duck cut off by the border counts as close when the
+    part that shows is already that tall.
     """
     if record is None:
         return "not seen"
+    if record["height"] >= stop_h(record["name"]):
+        return "close"
     if record["relative"].get("truncated"):
         return "at the edge"
-    if record["height"] < DUCK_MIN_H:
+    if record["height"] < min_h(record["name"]):
         return "too far"
-    if record["height"] > 260:
-        return "too close"
     return "in range"
 
 
@@ -552,17 +931,30 @@ def follow_duck(frame, hint):
     return None
 
 
-def remember_duck(box, conf):
+def remember_duck(box, conf, name="rubber duck"):
+    """Lock onto the flight target's box. The name says which object the lock is on."""
     global duck_lock
     with state_lock:
-        duck_lock = {"box": tuple(int(v) for v in box), "conf": conf, "t": time.time()}
+        duck_lock = {"box": tuple(int(v) for v in box), "conf": conf, "t": time.time(), "name": name}
 
 
-def duck_from_lock(frame, objects, colors):
-    """Fresh duck detection, or the lock following the last box."""
+def follow_target(frame, hint):
+    """New box for the locked target between detector frames, or None to hold the last one.
+
+    Only the rubber duck has a color follower (its yellow body). Any other
+    target holds its last box for DUCK_HOLD_S until the detector sees it again.
+    """
+    if hint.get("name", "rubber duck") != "rubber duck":
+        return None
+    return follow_duck(frame, hint["box"])
+
+
+def duck_from_lock(frame, objects, colors, target=None):
+    """Fresh detection of the flight target, or the lock following the last box."""
     global duck_lock
-    fresh = next((item for item in objects if item["name"] == "rubber duck"), None)
-    if fresh is None:
+    target = target or current_target()
+    fresh = next((item for item in objects if item["name"] == target), None)
+    if fresh is None and target == "rubber duck":
         for item in colors:
             if looks_like_duck(frame, item):
                 fresh = dict(item)
@@ -570,20 +962,21 @@ def duck_from_lock(frame, objects, colors):
                 break
     now = time.time()
     if fresh is not None:
-        remember_duck((fresh["x"], fresh["y"], fresh["w"], fresh["h"]), fresh["conf"])
+        remember_duck((fresh["x"], fresh["y"], fresh["w"], fresh["h"]), fresh["conf"], target)
         return fresh, False
     with state_lock:
         hint = None if duck_lock is None else dict(duck_lock)
-    if hint is None or now - hint["t"] > DUCK_HOLD_S:
+    stale = hint is not None and (now - hint["t"] > DUCK_HOLD_S or hint.get("name") != target)
+    if hint is None or stale:
         with state_lock:
-            if duck_lock is not None and now - duck_lock["t"] > DUCK_HOLD_S:
+            if duck_lock is not None and (now - duck_lock["t"] > DUCK_HOLD_S or duck_lock.get("name") != target):
                 duck_lock = None
         return None, False
-    followed = follow_duck(frame, hint["box"])
+    followed = follow_target(frame, hint)
     if followed is not None:
-        remember_duck(followed, hint["conf"])
+        remember_duck(followed, hint["conf"], target)
         return {
-            "name": "rubber duck",
+            "name": target,
             "conf": hint["conf"],
             "x": followed[0],
             "y": followed[1],
@@ -592,7 +985,7 @@ def duck_from_lock(frame, objects, colors):
         }, False
     x, y, box_w, box_h = hint["box"]
     return {
-        "name": "rubber duck",
+        "name": target,
         "conf": hint["conf"],
         "x": x,
         "y": y,
@@ -714,21 +1107,31 @@ def draw_label(image, text, origin, color):
 
 
 def canonical_target(name):
-    """Map a typed name onto a detector class. Empty watches both primaries."""
+    """Map a typed name onto a detector class. Empty goes back to DV_TARGET.
+
+    YOLOE is open vocabulary: a name it is not prompted with yet is added to
+    its prompt list, so any object can be typed. A color name stays a color.
+    """
+    global open_names_version
     key = " ".join(name.strip().lower().split())
     if not key:
         return ""
-    if key in PRIMARY_ALIASES:
-        return PRIMARY_ALIASES[key]
-    if key in class_names:
+    if len(key) > 40 or not all(ch.isalnum() or ch in " -'" for ch in key):
+        return None
+    key = PRIMARY_ALIASES.get(key, key)
+    if key in COLOR_RANGES:
         return key
-    return None
+    with state_lock:
+        if key not in OPEN_NAMES:
+            OPEN_NAMES.append(key)
+            open_names_version += 1
+    return key
 
 
 def item_hit(item, wanted):
     name = item["name"].lower()
     if not wanted:
-        return name in PRIMARY_OBJECTS
+        return name == current_target()
     if name == wanted or wanted in name:
         return True
     klass = (item.get("klass") or "").lower()
@@ -770,28 +1173,31 @@ def track_duck(frame):
             hint = dict(duck_lock)
     if hint is None:
         return
-    followed = follow_duck(frame, hint["box"])
+    name = hint.get("name", "rubber duck")
+    if name != current_target():
+        return  # the target changed; the detector thread drops the old lock
+    followed = follow_target(frame, hint)
     height, width = frame.shape[:2]
     now = time.time()
     if followed is None and now - hint["t"] > DUCK_HOLD_S:
         with state_lock:
             if duck_lock is not None and now - duck_lock["t"] > DUCK_HOLD_S:
                 duck_lock = None
-                detections[:] = [item for item in detections if item["name"] != "rubber duck"]
+                detections[:] = [item for item in detections if item["name"] != name]
         return
     held = followed is None
     box = hint["box"] if held else followed
     if not held:
-        remember_duck(box, hint["conf"])
+        remember_duck(box, hint["conf"], name)
     record = detection_record(
-        {"name": "rubber duck", "conf": hint["conf"], "x": box[0], "y": box[1], "w": box[2], "h": box[3]},
+        {"name": name, "conf": hint["conf"], "x": box[0], "y": box[1], "w": box[2], "h": box[3]},
         "class", width, height,
     )
     record["primary"] = True
     record["held"] = held
     record["range"] = duck_flight_range(record)
     with state_lock:
-        others = [item for item in detections if item["name"] != "rubber duck"]
+        others = [item for item in detections if item["name"] != name]
         detections[:] = [record, *others]
 
 
@@ -800,7 +1206,8 @@ def note_flight_target(record, width, height):
 
     The wire layout matches the simulator detector: class, confidence,
     center, image error, and normalized box size. The last value says where
-    the duck sits: 1 in range, 2 too far, 3 too close, 4 touching the edge.
+    the duck sits: 1 in range, 2 too far, 3 close (stop and land), 4 touching
+    the edge.
     """
     global flight_msg
     if record is None or width < 2 or height < 2:
@@ -811,7 +1218,7 @@ def note_flight_target(record, width, height):
         range_code = {
             "in range": 1.0,
             "too far": 2.0,
-            "too close": 3.0,
+            "close": 3.0,
             "at the edge": 4.0,
         }.get(record.get("range"), 0.0)
         payload = [
@@ -834,13 +1241,16 @@ def flight_publish_loop():
     while True:
         ws = None
         try:
-            ws = create_connection(BRIDGE, timeout=8)
+            ws = bridge_connect()
             ws.settimeout(8)
             ws.send(json.dumps({
                 "op": "advertise",
                 "topic": "/drone_vision/yolo_detection",
                 "type": "std_msgs/msg/Float32MultiArray",
             }))
+            if ARM_ON_FLY:
+                ws.send(json.dumps({"op": "advertise", "topic": "/drone_vision/flight_request",
+                                    "type": "std_msgs/msg/String"}))
             print("flight link up", flush=True)
             while True:
                 with flight_lock:
@@ -851,6 +1261,9 @@ def flight_publish_loop():
                         "topic": "/drone_vision/yolo_detection",
                         "msg": {"data": payload},
                     }))
+                if ARM_ON_FLY and time.time() < fly_until:
+                    ws.send(json.dumps({"op": "publish", "topic": "/drone_vision/flight_request",
+                                        "msg": {"data": "fly"}}))
                 time.sleep(0.1)
         except Exception as exc:
             print("flight link reconnect:", exc, flush=True)
@@ -870,14 +1283,26 @@ def infer_loop():
     cv2.setNumThreads(2)
     torch.set_num_threads(2)
     open_model = YOLOE(str(MODEL_PATH))
-    open_model.set_classes(OPEN_NAMES, open_model.get_text_pe(OPEN_NAMES))
+    with state_lock:
+        names, prompted = list(OPEN_NAMES), open_names_version
+    open_model.set_classes(names, open_model.get_text_pe(names))
     with state_lock:
         model_ready = True
-    print("detector ready", ", ".join(OPEN_NAMES), flush=True)
+    print("detector ready", ", ".join(names), flush=True)
     last_tick = time.time()
+    last_run = 0.0
     frames = 0
     seen_frame = -1
     while True:
+        with state_lock:
+            if open_names_version != prompted:
+                names, prompted = list(OPEN_NAMES), open_names_version
+            else:
+                names = None
+        if names is not None:
+            # A typed name the detector did not know yet: prompt it again with the full list.
+            open_model.set_classes(names, open_model.get_text_pe(names))
+            print("detector now looks for", ", ".join(names), flush=True)
         with state_lock:
             if latest_bgr is None or frame_id == seen_frame:
                 frame = None
@@ -889,10 +1314,16 @@ def infer_loop():
         if frame is None:
             time.sleep(0.005)
             continue
+        if DETECT_HZ > 0:
+            wait = last_run + 1.0 / DETECT_HZ - time.time()
+            if wait > 0:
+                time.sleep(wait)
+        last_run = time.time()
         height, width = frame.shape[:2]
+        target = current_target()
         objects = detect_objects(frame)
         colors = color_boxes(frame)
-        duck, held = duck_from_lock(frame, objects, colors)
+        duck, held = duck_from_lock(frame, objects, colors, target)
         found = []
         if duck is not None:
             record = detection_record(duck, "class", width, height)
@@ -907,7 +1338,7 @@ def infer_loop():
         if duck is not None:
             tracked.append(duck)
         for item in objects:
-            if item["name"] == "rubber duck":
+            if item["name"] == target:
                 continue
             record = detection_record(item, "class", width, height)
             inside = color_inside(frame, item["x"], item["y"], item["w"], item["h"])
@@ -920,7 +1351,7 @@ def infer_loop():
                 continue
             found.append(detection_record(item, "color", width, height))
         for record in found:
-            record["primary"] = record["name"] in PRIMARY_OBJECTS
+            record["primary"] = record["name"] == target
         found.sort(key=lambda record: (not record["primary"], record["kind"] != "class", -record["conf"]))
         scene = [{"name": item["name"], "conf": item["conf"]} for item in objects[:3]]
 
@@ -944,18 +1375,19 @@ PAGE = """<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>birdie vision</title>
+<title>drone vision</title>
 <style>
   body { margin: 0; background: #121417; color: #e8e8e8; font: 16px/1.45 sans-serif; }
   header { padding: 16px 20px 0; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; padding: 16px 20px 24px; }
-  img { width: 100%; background: #000; display: block; }
+  img { max-width: 100%; max-height: calc(100vh - 150px); width: auto; height: auto; object-fit: contain; background: #000; display: block; margin: 0 auto; }
   form { display: flex; gap: 8px; }
   input, button { font: inherit; padding: 8px 10px; }
   input { flex: 1; }
   ul { padding-left: 18px; }
   .hit { color: #86e29b; }
+  .armed { color: #ffb020; }
   .muted { color: #9aa0a6; }
   @media (max-width: 800px) {
     main { grid-template-columns: 1fr; }
@@ -964,17 +1396,18 @@ PAGE = """<!doctype html>
 </head>
 <body>
 <header>
-  <h1>birdie vision</h1>
-  <p class="muted">The real-test target is the rubber duck. Once it is seen, the lock follows it and stays on while the duck remains fully in frame and large enough to fly toward.</p>
+  <h1>drone vision</h1>
+  <p class="muted">Type the object to fly to and press Fly to. That object is the flight target: once it is seen, the lock follows it and stays on while it remains fully in frame and large enough to fly toward. A name the detector does not know yet is added to what it looks for. An empty box goes back to the default target.</p>
 </header>
 <main>
   <img id="camera" alt="Annotated camera">
   <section>
-    <p id="primaries" class="muted">Rubber duck and doll.</p>
+    <p id="primaries" class="muted">Flight target.</p>
     <form id="find">
-      <input id="target" name="target" placeholder="rubber duck or doll" autocomplete="off">
-      <button>Find</button>
+      <input id="target" name="target" placeholder="rubber duck, stop sign, ..." autocomplete="off">
+      <button>Fly to</button>
     </form>
+    <p id="flight" class="muted">Waiting for the flight controller.</p>
     <p id="summary" class="muted">Waiting for the camera.</p>
     <p id="position" class="hit"></p>
     <ul id="list"></ul>
@@ -999,10 +1432,13 @@ async function showLatest() {
 }
 showLatest();
 const summary = document.getElementById("summary");
+const flight = document.getElementById("flight");
 const position = document.getElementById("position");
 const primaries = document.getElementById("primaries");
 const list = document.getElementById("list");
 const input = document.getElementById("target");
+let editing = false;  // typed but not sent yet: keep the refresh from overwriting it
+input.addEventListener("input", () => { editing = true; });
 function place(rel) {
   if (!rel) return "";
   const turn = `yaw ${rel.yaw_deg}°`;
@@ -1022,13 +1458,17 @@ document.getElementById("find").addEventListener("submit", async (event) => {
   const body = new URLSearchParams({target: input.value});
   const response = await fetch("/target", {method: "POST", body});
   const payload = await response.json();
-  if (!response.ok) summary.textContent = `'${payload.target}' is not a color or a known class.`;
+  if (response.ok) editing = false;
+  if (!response.ok) summary.textContent = `'${payload.target}' is not a name the detector can look for (letters, spaces and dashes only).`;
 });
 async function tick() {
   const status = await fetch("/status").then((r) => r.json());
-  if (document.activeElement !== input) input.value = status.target;
+  if (document.activeElement !== input && !editing) input.value = status.target;
   summary.textContent = status.summary;
   summary.className = status.matched ? "hit" : "muted";
+  const craft = status.flight || {};
+  flight.textContent = craft.line || "Waiting for the flight controller.";
+  flight.className = craft.ready ? "hit" : (craft.armed ? "armed" : "muted");
   position.textContent = status.target_relative ? place(status.target_relative) : "";
   primaries.replaceChildren();
   for (const item of status.primaries || []) {
@@ -1074,12 +1514,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/status"):
             self._send(200, json.dumps(snapshot()), "application/json")
             return
+        if self.path.startswith("/flight"):  # sim: scripts/sim_page_relay.py polls this
+            with flight_lock:
+                lock = None if flight_msg is None else list(flight_msg)
+            self._send(200, json.dumps({"lock": lock, "fly": time.time() < fly_until}), "application/json")
+            return
         if self.path.startswith("/frame.jpg"):
-            with state_lock:
-                jpg = annotated_jpeg
-            if not jpg:
-                jpg = blank_frame("waiting for camera")
-            self._send(200, jpg, "image/jpeg")
+            self._send(200, current_frame(), "image/jpeg")
             return
         if self.path.startswith("/stream"):
             self.send_response(200)
@@ -1094,10 +1535,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             try:
                 while True:
-                    with state_lock:
-                        jpg = annotated_jpeg
-                    if not jpg:
-                        jpg = blank_frame("waiting for camera")
+                    jpg = current_frame()
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n")
                     self.wfile.write(jpg)
                     self.wfile.write(b"\r\n")
@@ -1114,12 +1552,21 @@ class Handler(BaseHTTPRequestHandler):
             fields = parse_qs(self.rfile.read(length).decode())
             raw_name = fields.get("target", [""])[0]
             name = canonical_target(raw_name)
-            global target_name
+            global target_name, duck_lock
             if name is None:
                 self._send(400, json.dumps({"error": "unknown class", "target": raw_name}), "application/json")
                 return
             with state_lock:
+                if (name or FLIGHT_TARGET) != current_target():
+                    duck_lock = None  # a lock on the old target must not steer toward it
                 target_name = name
+            print(f"flight target: {current_target()}", flush=True)
+            if ARM_ON_FLY:
+                try:
+                    note = arm_for_flight()
+                except Exception as exc:
+                    note = f"arming failed: {exc}"
+                print(f"fly to: {note}", flush=True)
             self._send(200, json.dumps(snapshot()), "application/json")
             return
         self._send(404, "not found", "text/plain")
@@ -1142,8 +1589,9 @@ def snapshot():
     if located:
         target_relative = max(located, key=lambda item: item.get("height", 0))["relative"]
     hit = bool(hits)
+    flight_target = current_target()
     primaries = []
-    for name in PRIMARY_OBJECTS:
+    for name in (flight_target,):
         seen = [item for item in dets if item["name"] == name]
         best = max(seen, key=lambda item: item["conf"]) if seen else None
         primaries.append({
@@ -1157,26 +1605,30 @@ def snapshot():
         hit = all(item["seen"] for item in primaries)
         target_relative = None
     if not cam:
-        summary = "Camera stream is down. The drone bridge on port 9001 has to stay open."
+        summary = f"Camera stream is down. The drone bridge ({BRIDGE}) has to stay open."
     elif not ready:
         summary = f"Camera is live at {cam_fps:.0f} fps. Loading the detector."
-    elif wanted == FLIGHT_TARGET:
-        duck = next((item for item in dets if item["name"] == FLIGHT_TARGET), None)
+    elif not wanted or wanted == flight_target:
+        duck = next((item for item in dets if item["name"] == flight_target), None)
         state = "not seen" if duck is None else duck.get("range") or duck_flight_range(duck)
-        hit = state == "in range"
+        hit = state in ("in range", "close")
+        label = flight_target[0].upper() + flight_target[1:]
         if state == "in range":
             summary = (
-                f"Rubber duck is in range at {duck['conf']:.2f}, "
+                f"{label} is in range at {duck['conf']:.2f}, "
                 f"yaw {duck['relative']['yaw_deg']}°. The lock is holding."
             )
         elif state == "too far":
-            summary = "Rubber duck is in frame, but it is too far away to keep the lock through a flight."
-        elif state == "too close":
-            summary = "Rubber duck fills the frame. Move it a little farther out so the lock can hold."
+            summary = f"{label} is in frame, but it is too far away to keep the lock through a flight."
+        elif state == "close":
+            summary = (
+                f"{label} is close: {duck['height']} px tall, and {stop_h(flight_target)} px is the stopping "
+                "distance. In flight the drone stops here and lands."
+            )
         elif state == "at the edge":
-            summary = "Rubber duck is leaving the frame. Bring it back to the center before a flight."
+            summary = f"{label} is leaving the frame. Bring it back to the center before a flight."
         else:
-            summary = f"Looking for the rubber duck. It is not in the frame. Camera {cam_fps:.0f} fps."
+            summary = f"Looking for the {flight_target}. It is not in the frame. Camera {cam_fps:.0f} fps."
     elif wanted and hit and target_relative and target_relative["distance_m"] is not None:
         summary = (
             f"Seeing {wanted}. Forward {target_relative['forward_m']} m, "
@@ -1210,6 +1662,7 @@ def snapshot():
         "camera_fps": round(cam_fps, 1),
         "fps": round(fps, 1),
         "summary": summary,
+        "flight": flight_snapshot(),
         "classes": scene,
         "primaries": primaries,
         "target_relative": target_relative,
@@ -1218,7 +1671,12 @@ def snapshot():
 
 
 def main():
+    try:
+        torch.set_num_interop_threads(1)  # before any PyTorch work; the detector is one thread's job
+    except RuntimeError:
+        pass
     threading.Thread(target=camera_loop, daemon=True).start()
+    threading.Thread(target=flight_status_loop, daemon=True).start()
     threading.Thread(target=infer_loop, daemon=True).start()
     threading.Thread(target=flight_publish_loop, daemon=True).start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)

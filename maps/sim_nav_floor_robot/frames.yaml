@@ -1,0 +1,39 @@
+version: 1.0
+frames:
+  # Overhead shot. Body +X is the camera axis; pitch 1.45 tips it almost straight down.
+  map_0/overhead_0:
+    relative_to: null
+    pose:
+      x: -0.45
+      y: -0.25
+      z: 8.0
+      roll: 0.0
+      pitch: 1.45
+      yaw: 0.0
+  map_0:
+    relative_to: null
+    pose:
+      x: 0.0
+      y: 0.0
+      z: 0
+      roll: 0
+      pitch: 0
+      yaw: 0
+  map_0/vehicle_0:
+    relative_to: null
+    pose:
+      x: 0
+      y: 0
+      z: 0
+      roll: 0
+      pitch: 0
+      yaw: 1.57079632679
+  map_0/duckiebot_front:
+    relative_to: null
+    pose:
+      x: -0.45
+      y: -0.45
+      z: 0.0
+      roll: 0.0
+      pitch: 0.0
+      yaw: 0.785

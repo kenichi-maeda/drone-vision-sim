@@ -29,7 +29,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage, Imu, Range
-from std_msgs.msg import Float32MultiArray
+from std_msgs.msg import Float32MultiArray, String
 
 from drone_vision.velocity_hold.control import BirdieAltitude, DuckMission, PID, VelocityHold
 from drone_vision.velocity_hold.flow import (
@@ -74,7 +74,10 @@ PLATFORMS = {
         "z_pid": "z_pid.yaml",
         "thrust": (0.55, 0.85),        # 55 percent is the slow descent in the sim
         "max_tilt": 0.05,
-        "timeout_s": 120.0,
+        "timeout_s": 180.0,            # the slower search below needs about 70 s for a circle
+        "scan_rate": 0.09,             # rad/s, half birdie's: the camera page detects only 1-2 times a second here
+        "center": 0.30,                # wider centring band: fewer stop-and-turn switches with the slow sim detector
+        "approach_mps": 0.10,          # slower approach so the detector keeps up
         "hold_m": 0.30,                # birdie's hold height
         "takeoff_thrust": 0.74,        # above the sim hover, as birdie starts at 50 with no height
         "script": [(HOLD, HOLD, 120.0)],
@@ -164,10 +167,18 @@ class VelocityHoldNode(Node):
         self.alt_law = BirdieAltitude.from_yaml(CONFIG / self.cfg["z_pid"]) if self.platform == "birdie" else None
         self.hold = VelocityHold.from_yaml(CONFIG / "velocity_pid.yaml", max_tilt=self.cfg["max_tilt"])
         self.mission = None if self.sim else DuckMission()
+        if self.mission is not None:
+            for key, attr in (("scan_rate", "SCAN_RATE"), ("center", "CENTER"), ("approach_mps", "APPROACH_MPS")):
+                if key in self.cfg:
+                    setattr(self.mission, attr, self.cfg[key])
         self.mission_phase = "hover"
         self.duck, self.duck_time = None, 0.0
         if self.mission is not None:
             self.create_subscription(Float32MultiArray, DUCK_TOPIC, self.on_duck, 10)
+        # sim_nav: the camera page's Fly to publishes "fly"; the script then arms itself.
+        self.fly_request_time = None
+        if self.platform == "sim_nav":
+            self.create_subscription(String, "/drone_vision/flight_request", self.on_fly_request, 10)
 
         self.phase = "takeoff" if self.sim else "wait"
         self.start = monotonic()      # for the timeout; birdie restarts it when the pilot arms
@@ -325,7 +336,7 @@ class VelocityHoldNode(Node):
         dt = 0.0 if self.last_tick is None else now - self.last_tick
         self.last_tick = now
         height = self.height()
-        end = "land" if self.sim else "descend"
+        end = "land" if self.sim_clock else "descend"  # sim_nav lands with PX4 too
 
         # Stop when disarmed; come down on timeout or (sim) lost height.
         # On birdie, stay up and go back to STABILIZED so the pilot can arm again.
@@ -350,7 +361,10 @@ class VelocityHoldNode(Node):
                     self.lock_logged = True
             else:
                 self.lock_logged = False
-                if self.state.mode not in ("", "STABILIZED"):
+                asked = self.fly_request_time is not None and monotonic() - self.fly_request_time < 3.0
+                if asked and not self.state.armed and (height is None or height < 0.1):
+                    self.request("STABILIZED", arm=True)  # sim_nav: Fly to on the camera page
+                elif self.state.mode not in ("", "STABILIZED"):
                     self.request("STABILIZED")
             if self.state.armed and not locked:
                 self.start = now
@@ -398,6 +412,9 @@ class VelocityHoldNode(Node):
                 self.hold_off = False
                 self.fast_s = 0.0
             if phase == "land":
+                if self.sim_clock:  # sim: PX4 lands and disarms by itself
+                    self.go("land", f"mission: {self.mission.reason}")
+                    return
                 self.go("descend", f"mission: {self.mission.reason}")
                 self.send_setpoint(0.0, 0.0, None, dt, thrust=self.cfg["thrust"][0])
                 return
@@ -430,7 +447,7 @@ class VelocityHoldNode(Node):
             self.phase_start = now
             self.hold.reset()
             if self.step == len(self.cfg["script"]):
-                self.go("land" if self.sim else "descend", "script finished")
+                self.go("land" if self.sim_clock else "descend", "script finished")
 
     def velocity_hold(self, dt, forward=0.0, yawing=False):
         """Roll/pitch that hold the forward speed target (0 means stop), from camera flow."""
@@ -502,6 +519,10 @@ class VelocityHoldNode(Node):
         result = future.result()
         self.thrust_scaling_ok = bool(result and result.results and result.results[0].successful)
         self.log("thrust_scaling set to 1" if self.thrust_scaling_ok else "thrust_scaling not set yet, retrying")
+
+    def on_fly_request(self, msg):
+        if msg.data == "fly":
+            self.fly_request_time = monotonic()
 
     def request(self, mode, arm=False):
         """Ask for a mode (and arming, sim only) at most once a second until PX4 confirms."""

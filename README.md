@@ -195,3 +195,49 @@ Step 4 above forwards port 8090. The page shows the fisheye frame and a
 straight frame (equidistant undistort, balance 0.7), the YOLO box, the flight
 phase, and the object picker. A matching detection needs the COCO class and
 the color: yellow for the duckie, red for the stop sign.
+
+## Navigation demo (sim)
+
+The drone holds position with optical flow (`velocity_hold`), turns until it sees
+the object typed on the camera page, flies to it and lands in front of it.
+
+One-time setup: the camera page's Python environment and detector weights.
+
+```bash
+python3 -m venv ~/drone-vision-page        # Python 3.10-3.12
+~/drone-vision-page/bin/pip install torch torchvision   # Linux: add --index-url https://download.pytorch.org/whl/cpu
+~/drone-vision-page/bin/pip install opencv-python-headless numpy ultralytics websocket-client \
+    "git+https://github.com/ultralytics/CLIP.git"
+curl -fL -o yolo-dashboard/yoloe-11s-seg.pt \
+  https://github.com/ultralytics/assets/releases/download/v8.3.0/yoloe-11s-seg.pt
+```
+
+With the virtual robot running (`ROBOT=<name>`, default `birdie`):
+
+```bash
+bash scripts/sim_nav.sh start                    # Maddy's AprilTag carpet, a duckie, a Duckiebot
+bash scripts/sim_nav.sh start sim_nav_floor --web myfloor        # no tags, custom floor
+bash scripts/sim_nav.sh start sim_nav_floor_robot --web myfloor  # no tags, only the Duckiebot
+bash scripts/sim_nav.sh reset                    # drone back to the start
+bash scripts/sim_nav.sh stop
+```
+
+Open `http://<host>:8091/`, type `rubber duck` or `toy robot`, press **Fly to**.
+`--web` uses the browser renderer. Open the printed link, which is
+
+```
+http://<host>:8095/?engine-hostname=<host>&cameras-only=false&tutorial=false&floor=myfloor&token=YOUR_TOKEN/
+```
+
+(`<host>` is the machine running the sim; keep `&token=` last). Do not reload it
+afterwards; a reloaded page cannot join a running engine (run `reset`). Make
+the floor first with `scripts/custom_floor.sh build` (below); `--web` without a
+name shows grass. The first YOLOE start downloads its text model (572 MB).
+
+## Custom floor
+
+Replaces the ground grass in the web renderer with a photo, on any map.
+
+```bash
+bash scripts/custom_floor.sh build assets/floor.jpeg 2.032 2.577 myfloor  # photo, real width and height in m
+```
