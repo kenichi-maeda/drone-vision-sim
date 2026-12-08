@@ -17,9 +17,9 @@ from drone_vision.velocity_hold import altitude_test as base
 from drone_vision.velocity_hold import duck_test
 
 COMMAND_TOPIC = "/drone_vision/command"
-CLASS_IDS = {"rubber duck": 32, "doll": 1, "ball": 2, "water bottle": 3}   # same as FLIGHT_IDS in yolo-dashboard/server.py
+CLASS_IDS = {"rubber duck": 32, "ball": 2, "water bottle": 3}   # same as FLIGHT_IDS in yolo-dashboard/server.py
 # --close-box is the duck's; taller objects fill the same share of the picture from farther away
-CLOSE_SCALE = {"rubber duck": 1.0, "doll": 2.2, "ball": 0.8, "water bottle": 2.2}
+CLOSE_SCALE = {"rubber duck": 1.0, "ball": 0.8, "water bottle": 2.2}
 
 
 class FindTest(duck_test.DuckTest):

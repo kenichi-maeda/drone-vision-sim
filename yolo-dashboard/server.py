@@ -2,8 +2,8 @@
 """Live OpenCV view of the birdie camera.
 
 Frames come from the drone rosbridge at ws://127.0.0.1:9001, topic
-/birdie/camera_node/image/compressed. YOLOE names a rubber duck or a
-doll, with a confidence. HSV thresholds still measure the color inside
+/birdie/camera_node/image/compressed. YOLOE names a rubber duck, ball
+or water bottle, with a confidence. HSV thresholds still measure the color inside
 that box, and a yellow duck the detector misses is named from its beak.
 """
 
@@ -33,7 +33,7 @@ BRIDGE = "ws://127.0.0.1:9001"
 TOPIC = "/birdie/camera_node/image/compressed"
 ROOT = Path(__file__).resolve().parent
 MODEL_PATH = ROOT / "yoloe-11s-seg.pt"
-OPEN_NAMES = ["rubber duck", "doll", "ball", "water bottle"]
+OPEN_NAMES = ["rubber duck", "ball", "water bottle"]
 OPEN_CONF = 0.25
 # The rubber duck is the only flight target. The other objects are boxed on
 # the page but never sent to the drone.
@@ -55,7 +55,6 @@ PRIMARY_ALIASES = {
     "duck": "rubber duck",
     "duckie": "rubber duck",
     "yellow duck": "rubber duck",
-    "doll": "doll",
     "ball": "ball",
     "water bottle": "water bottle",
     "bottle": "water bottle",
@@ -127,7 +126,6 @@ NOMINAL_HEIGHT_M = {
     "scissors": 0.15,
     "teddy bear": 0.30,
     "rubber duck": 0.08,
-    "doll": 0.25,
     "ball": 0.10,
     "water bottle": 0.22,
     "toothbrush": 0.18,
@@ -160,7 +158,7 @@ flight_state = {
 }
 DUCK_CLASS_ID = 32.0
 # Class numbers sent to the drone; same table as CLASS_IDS in velocity_hold/find_test.py.
-FLIGHT_IDS = {"rubber duck": DUCK_CLASS_ID, "doll": 1.0, "ball": 2.0, "water bottle": 3.0}
+FLIGHT_IDS = {"rubber duck": DUCK_CLASS_ID, "ball": 2.0, "water bottle": 3.0}
 latest_jpeg = None
 latest_bgr = None
 annotated_jpeg = None
@@ -176,7 +174,7 @@ last_frame_at = 0.0
 # picture to about 12 frames a second, 370 ms late. "json" is the old path.
 CAMERA_ENCODING = os.environ.get("CAMERA_ENCODING", "cbor-raw")
 CAMERA_THROTTLE_MS = int(os.environ.get("CAMERA_THROTTLE_MS", "20"))
-target_name = FLIGHT_TARGET
+target_name = ""   # nothing selected until Find
 detections = []
 matched = False
 scene_classes = []
@@ -735,7 +733,7 @@ def yolox_anchors():
 
 
 def detect_objects(frame):
-    """Rubber duck and doll boxes from the open-vocabulary model."""
+    """Rubber duck, ball and water bottle boxes from the open-vocabulary model."""
     result = open_model.predict(frame, conf=OPEN_CONF, verbose=False, imgsz=640)[0]
     found = []
     if result.boxes is None or len(result.boxes) == 0:
@@ -1026,7 +1024,7 @@ def canonical_target(name):
 def item_hit(item, wanted):
     name = item["name"].lower()
     if not wanted:
-        return name in PRIMARY_OBJECTS
+        return False
     if name == wanted or wanted in name:
         return True
     klass = (item.get("klass") or "").lower()
@@ -1096,7 +1094,9 @@ def track_duck(frame):
 def flight_record():
     """Box of the object the drone is asked to find: the duck lock, or the best detector box of that name."""
     with state_lock:
-        name = target_name if target_name in FLIGHT_IDS else FLIGHT_TARGET
+        name = target_name
+        if name not in FLIGHT_IDS:
+            return None
         boxes = [item for item in detections if item["name"] == name]
     if not boxes:
         return None
@@ -1286,12 +1286,12 @@ PAGE = """<!doctype html>
 <body>
 <header>
   <h1>birdie vision</h1>
-  <p class="muted">Find sends the drone to search for that object (rubber duck, ball, water bottle or doll) once it hovers. It lands on its own afterwards. Other objects stay boxed but are never sent.</p>
+  <p class="muted">Find sends the drone to search for that object (rubber duck, ball or water bottle) once it hovers. It lands on its own afterwards. Other objects stay boxed but are never sent.</p>
 </header>
 <main>
   <img id="camera" alt="Annotated camera">
   <section>
-    <p id="primaries" class="muted">Rubber duck and doll.</p>
+    <p id="primaries" class="muted"></p>
     <form id="find">
       <input id="target" name="target" placeholder="rubber duck, ball, water bottle" autocomplete="off">
       <button>Find</button>
@@ -1472,7 +1472,7 @@ def snapshot():
         target_relative = max(located, key=lambda item: item.get("height", 0))["relative"]
     hit = bool(hits)
     primaries = []
-    for name in PRIMARY_OBJECTS:
+    for name in ([wanted] if wanted in FLIGHT_IDS else []):
         seen = [item for item in dets if item["name"] == name]
         best = max(seen, key=lambda item: item["conf"]) if seen else None
         primaries.append({
@@ -1483,7 +1483,7 @@ def snapshot():
             "relative": None if best is None else best.get("relative"),
         })
     if not wanted:
-        hit = all(item["seen"] for item in primaries)
+        hit = False
         target_relative = None
     if not cam:
         summary = "Camera stream is down. The drone bridge on port 9001 has to stay open."
@@ -1522,18 +1522,7 @@ def snapshot():
     elif wanted:
         summary = f"Looking for {wanted}. It is not in the frame. Camera {cam_fps:.0f} fps."
     else:
-        bits = []
-        for item in primaries:
-            if not item["seen"]:
-                text = f"{item['name']} is not in the frame"
-            else:
-                text = f"{item['name']} is in frame at {item['conf']:.2f}"
-                yaw = (item["relative"] or {}).get("yaw_deg")
-                if yaw is not None:
-                    text += f", yaw {yaw}°"
-            bits.append(text[0].upper() + text[1:])
-        summary = ". ".join(bits) + f". Camera {cam_fps:.0f} fps. Vision {fps:.0f} fps."
-        summary = summary[0].upper() + summary[1:]
+        summary = f"No object selected. Type rubber duck, ball or water bottle and press Find. Camera {cam_fps:.0f} fps."
     return {
         "target": wanted,
         "matched": hit,
