@@ -33,10 +33,10 @@ BRIDGE = "ws://127.0.0.1:9001"
 TOPIC = "/birdie/camera_node/image/compressed"
 ROOT = Path(__file__).resolve().parent
 MODEL_PATH = ROOT / "yoloe-11s-seg.pt"
-OPEN_NAMES = ["rubber duck", "doll"]
+OPEN_NAMES = ["rubber duck", "doll", "ball", "water bottle"]
 OPEN_CONF = 0.25
-# The first real flight uses the rubber duck. The doll stays visible, but it
-# is not the target of that flight.
+# The rubber duck is the only flight target. The other objects are boxed on
+# the page but never sent to the drone.
 PRIMARY_OBJECTS = ("rubber duck",)
 FLIGHT_TARGET = "rubber duck"
 # A duck smaller than this is too far away for the lock to survive a flight.
@@ -56,6 +56,9 @@ PRIMARY_ALIASES = {
     "duckie": "rubber duck",
     "yellow duck": "rubber duck",
     "doll": "doll",
+    "ball": "ball",
+    "water bottle": "water bottle",
+    "bottle": "water bottle",
 }
 # birdie.yaml says fov 160. An equidistant model at 160° along this frame smears
 # the picture. 110° along the published height straightens the shelves and keeps
@@ -125,6 +128,8 @@ NOMINAL_HEIGHT_M = {
     "teddy bear": 0.30,
     "rubber duck": 0.08,
     "doll": 0.25,
+    "ball": 0.10,
+    "water bottle": 0.22,
     "toothbrush": 0.18,
     "backpack": 0.45,
     "handbag": 0.30,
@@ -143,6 +148,7 @@ rect_cy = 320.0
 state_lock = threading.Lock()
 flight_lock = threading.Lock()
 flight_msg = None
+flight_command = None   # "<id> find <name>", repeated so a reconnect still delivers it
 flight_state = {
     "armed": None,
     "mode": None,
@@ -153,6 +159,8 @@ flight_state = {
     "seen": {},
 }
 DUCK_CLASS_ID = 32.0
+# Class numbers sent to the drone; same table as CLASS_IDS in velocity_hold/find_test.py.
+FLIGHT_IDS = {"rubber duck": DUCK_CLASS_ID, "doll": 1.0, "ball": 2.0, "water bottle": 3.0}
 latest_jpeg = None
 latest_bgr = None
 annotated_jpeg = None
@@ -625,10 +633,7 @@ def camera_loop():
                 started = time.perf_counter()
                 clean = prepare_frame(decoded)
                 track_duck(clean)
-                with state_lock:
-                    duck = next((item for item in detections if item["name"] == "rubber duck"), None)
-                    duck = dict(duck) if duck else None
-                note_flight_target(duck, clean.shape[1], clean.shape[0])
+                note_flight_target(flight_record(), clean.shape[1], clean.shape[0])
                 with state_lock:
                     latest_bgr = clean
                     latest_jpeg = jpg
@@ -1088,8 +1093,21 @@ def track_duck(frame):
         detections[:] = [record, *others]
 
 
+def flight_record():
+    """Box of the object the drone is asked to find: the duck lock, or the best detector box of that name."""
+    with state_lock:
+        name = target_name if target_name in FLIGHT_IDS else FLIGHT_TARGET
+        boxes = [item for item in detections if item["name"] == name]
+    if not boxes:
+        return None
+    record = dict(max(boxes, key=lambda item: item["conf"]))
+    if name != FLIGHT_TARGET:   # the duck sizes don't apply; only say whether it touches the edge
+        record["range"] = "at the edge" if record["relative"].get("truncated") else "in range"
+    return record
+
+
 def note_flight_target(record, width, height):
-    """Hand the rubber-duck lock to the flight script on the drone.
+    """Hand the target lock to the flight script on the drone.
 
     The wire layout matches the simulator detector: class, confidence,
     center, image error, and normalized box size. The last value says where
@@ -1109,7 +1127,7 @@ def note_flight_target(record, width, height):
             "at the edge": 4.0,
         }.get(record.get("range"), 0.0)
         payload = [
-            DUCK_CLASS_ID,
+            FLIGHT_IDS.get(record["name"], DUCK_CLASS_ID),
             float(record["conf"]),
             cx / width,
             cy / height,
@@ -1135,16 +1153,24 @@ def flight_publish_loop():
                 "topic": "/drone_vision/yolo_detection",
                 "type": "std_msgs/msg/Float32MultiArray",
             }))
+            ws.send(json.dumps({
+                "op": "advertise",
+                "topic": "/drone_vision/command",
+                "type": "std_msgs/msg/String",
+            }))
             print("flight link up", flush=True)
             while True:
                 with flight_lock:
                     payload = None if flight_msg is None else list(flight_msg)
+                    command = flight_command
                 if payload is not None:
                     ws.send(json.dumps({
                         "op": "publish",
                         "topic": "/drone_vision/yolo_detection",
                         "msg": {"data": payload},
                     }))
+                if command is not None:
+                    ws.send(json.dumps({"op": "publish", "topic": "/drone_vision/command", "msg": {"data": command}}))
                 time.sleep(0.1)
         except Exception as exc:
             print("flight link reconnect:", exc, flush=True)
@@ -1260,14 +1286,14 @@ PAGE = """<!doctype html>
 <body>
 <header>
   <h1>birdie vision</h1>
-  <p class="muted">The real-test target is the rubber duck. Once it is seen, the lock follows it and stays on while the duck remains fully in frame and large enough to fly toward.</p>
+  <p class="muted">Find sends the drone to search for that object (rubber duck, ball, water bottle or doll) once it hovers. It lands on its own afterwards. Other objects stay boxed but are never sent.</p>
 </header>
 <main>
   <img id="camera" alt="Annotated camera">
   <section>
     <p id="primaries" class="muted">Rubber duck and doll.</p>
     <form id="find">
-      <input id="target" name="target" placeholder="rubber duck or doll" autocomplete="off">
+      <input id="target" name="target" placeholder="rubber duck, ball, water bottle" autocomplete="off">
       <button>Find</button>
     </form>
     <p id="flight" class="muted">Waiting for the flight controller.</p>
@@ -1413,9 +1439,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with state_lock:
                 target_name = name
+            if name in FLIGHT_IDS:
+                send_command(f"find {name}")
             self._send(200, json.dumps(snapshot()), "application/json")
             return
         self._send(404, "not found", "text/plain")
+
+
+def send_command(text):
+    """Queue a command for the drone; a new id tells it this is a new press."""
+    global flight_command
+    with flight_lock:
+        flight_command = f"{int(time.time() * 1000)} {text}"
+    print("command to the drone:", flight_command, flush=True)
 
 
 def snapshot():

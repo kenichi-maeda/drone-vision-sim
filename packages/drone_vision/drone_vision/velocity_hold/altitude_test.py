@@ -48,6 +48,13 @@ MAX_TILT_RAD = 0.35       # about 20 deg of roll or pitch -> land
 LAND_BELOW_K = 0.02       # landing starts this far under K...
 LAND_PER_S = 0.03         # ...and ramps down at this rate to MIN_THRUST
 SATURATED_S = 3.0         # thrust at its cap this long -> land (pack too weak for the target)
+# rad (pitch nose-down, roll right-down): learned by the velocity hold over 7 flights on 2026-12-06 (0.013, 0.018),
+# then tuned over three trimmed flights on 2026-12-07 by the liftoff drift: pitch 0.012-0.013 slid backward,
+# 0.015 slightly forward; more roll slid further right (0.018 most, 0.012-0.013 least)
+TRIM_MEASURED = (0.014, 0.011)  # roll 0.012 -> 0.011 after slight right drifts at startup (2026-12-07)
+TRIM_MAX = 0.05           # rad: no trim leans further than the hold's tilt limit
+LIFTOFF_PITCH = 0.003     # rad extra nose-down while low: trimmed takeoffs still slid backward (2026-12-07)
+LIFTOFF_HEIGHT_M = 0.12   # the extra stops above this height (the flow can see from 0.10 m)
 USE_ATTITUDE_ONLY = (AttitudeTarget.IGNORE_ROLL_RATE | AttitudeTarget.IGNORE_PITCH_RATE
                      | AttitudeTarget.IGNORE_YAW_RATE)
 
@@ -81,6 +88,9 @@ class AltitudeTest(Node):
         self.flying = False       # a height reading has arrived since OFFBOARD
         self.cmd = RAMP_START     # thrust before the voltage scale, slew-limited
         self.roll_cmd = self.pitch_cmd = 0.0
+        self.trim_pitch, self.trim_roll = trim_values(args.trim)
+        self.liftoff_pitch = (LIFTOFF_PITCH if args.liftoff_pitch is None else args.liftoff_pitch) \
+            if args.trim is not None else 0.0
         self.land_from = MIN_THRUST
         self.thrust = 0.0
         self.saturated_since = None
@@ -113,6 +123,10 @@ class AltitudeTest(Node):
         self.create_timer(1.0 / RATE_HZ, self.tick)
 
         self.log(f"altitude test {vars(args)}, height from /{ROBOT}/altitude_node/altitude, log {self.csv}")
+        if self.trim_pitch or self.trim_roll:
+            self.log(f"trim: pitch {self.trim_pitch:+.3f} rad (nose down +), roll {self.trim_roll:+.3f} rad (right down +)")
+        if self.liftoff_pitch:
+            self.log(f"takeoff nudge: {self.liftoff_pitch:+.3f} rad extra nose-down until {LIFTOFF_HEIGHT_M:.2f} m")
         self.log("Waiting for the pilot to arm. The raw height should change if the drone is lifted.")
 
     def log(self, text):
@@ -227,8 +241,13 @@ class AltitudeTest(Node):
         self.record(now, height)
 
     def attitude(self, now, height, dt):
-        """Roll and pitch to send. This test stays level; hold_test overrides it."""
-        return 0.0, 0.0
+        """Roll and pitch to send: the trim (level without --trim). hold_test adds its correction."""
+        return self.trim_roll, self.base_pitch(height)
+
+    def base_pitch(self, height):
+        """Trim pitch, plus the takeoff nudge while the drone is still low (only with --trim)."""
+        low = self.phase in ("offboard", "climb") and (height is None or height < LIFTOFF_HEIGHT_M)
+        return self.trim_pitch + (self.liftoff_pitch if low else 0.0)
 
     def not_ready(self, now):
         """A reason to refuse takeoff, or None. hold_test adds the camera check."""
@@ -376,6 +395,19 @@ class AltitudeTest(Node):
         self.phase, self.phase_start = phase, monotonic()
 
 
+def trim_values(trim):
+    """(pitch, roll) in rad from --trim: none -> no trim, no numbers -> the measured trim, two numbers -> those."""
+    if not trim and trim is not None:
+        pitch, roll = TRIM_MEASURED
+    elif trim is None:
+        pitch, roll = 0.0, 0.0
+    elif len(trim) == 2:
+        pitch, roll = trim
+    else:
+        raise SystemExit("--trim takes no numbers (the measured trim) or two: PITCH ROLL in rad")
+    return (max(-TRIM_MAX, min(TRIM_MAX, pitch)), max(-TRIM_MAX, min(TRIM_MAX, roll)))
+
+
 def make_parser(description="Altitude PID test: climb, hover, come down."):
     # K 0.49: hops on 2026-12-03 held 0.30 m at thrust x pack volts of about 7.2 (0.49 at 14.7 V).
     # Ceiling 0.53 as in BirdieAltitude. The gains held the target in a crude model for hover 0.45-0.51.
@@ -390,6 +422,10 @@ def make_parser(description="Altitude PID test: climb, hover, come down."):
     p.add_argument("--max", type=float, default=0.53, help="PID thrust ceiling, before the voltage scale")
     p.add_argument("--no-volt-scale", action="store_true", help="send thrust without the pack-voltage scale")
     p.add_argument("--min-pack", type=float, default=15.2, help="refuse takeoff below this resting pack voltage")
+    p.add_argument("--trim", nargs="*", type=float, metavar="PITCH ROLL",
+                   help="lean from arming on, rad: alone = measured (+0.014 pitch, +0.011 roll), or two numbers")
+    p.add_argument("--liftoff-pitch", type=float, default=None,
+                   help="with --trim: extra nose-down below 0.12 m during takeoff, rad (default 0.003, 0 = off)")
     return p
 
 

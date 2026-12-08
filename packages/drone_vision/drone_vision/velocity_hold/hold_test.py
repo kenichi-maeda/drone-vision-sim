@@ -175,7 +175,15 @@ class HoldTest(base.AltitudeTest):
         return None
 
     def attitude(self, now, height, dt):
-        """Level for --level s after liftoff, then tilt against the measured velocity."""
+        """Trim plus the velocity correction, kept inside the tilt limit."""
+        corr_roll, corr_pitch = self.correction(now, height, dt)
+        limit = self.args.max_tilt
+        roll = max(-limit, min(limit, self.trim_roll + corr_roll))
+        pitch = max(-limit, min(limit, self.base_pitch(height) + corr_pitch))
+        return roll, pitch
+
+    def correction(self, now, height, dt):
+        """Level (0) for --level s after liftoff, then tilt against the measured velocity."""
         a = self.args
         vx, vy, valid = self.velocity(now)
 

@@ -126,7 +126,7 @@ def install():
     module("sensor_msgs")
     module("sensor_msgs.msg", CompressedImage=Fields, Imu=Fields, Range=Fields)
     module("std_msgs")
-    module("std_msgs.msg", Float32MultiArray=Fields)
+    module("std_msgs.msg", Float32MultiArray=Fields, String=Fields)
 
 
 class Drone:
@@ -136,7 +136,9 @@ class Drone:
         from drone_vision.velocity_hold import altitude_test, hold_test
 
         self.now = 1000.0
-        for mod in (altitude_test, hold_test, sys.modules[node_class.__module__]):  # all read the clock
+        mods = {altitude_test, hold_test} | {sys.modules[c.__module__] for c in node_class.__mro__
+                                            if c.__module__.startswith("drone_vision")}
+        for mod in mods:  # all read the clock
             mod.monotonic = lambda: self.now
         altitude_test.LOG_DIR = Path(log_dir)
         sys.argv = ["test", *argv]
