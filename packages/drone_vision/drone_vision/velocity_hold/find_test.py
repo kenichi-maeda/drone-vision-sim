@@ -7,7 +7,8 @@ once it hovers count (the page repeats its last one). Detections count only when
 matches the object asked for.
 
 Usage (inside ros2-mavros):
-  python3 -m drone_vision.velocity_hold.find_test --trim [--wait-max 15] [duck_test options]
+  python3 -m drone_vision.velocity_hold.find_test [--wait-max 15] [duck_test options]
+Defaults: --trim, --approach-dist 1.5, --approach-max 25, target box masked from the flow (--no-mask to stop).
 """
 
 from std_msgs.msg import String
@@ -17,6 +18,8 @@ from drone_vision.velocity_hold import duck_test
 
 COMMAND_TOPIC = "/drone_vision/command"
 CLASS_IDS = {"rubber duck": 32, "doll": 1, "ball": 2, "water bottle": 3}   # same as FLIGHT_IDS in yolo-dashboard/server.py
+# --close-box is the duck's; taller objects fill the same share of the picture from farther away
+CLOSE_SCALE = {"rubber duck": 1.0, "doll": 2.2, "ball": 0.8, "water bottle": 2.2}
 
 
 class FindTest(duck_test.DuckTest):
@@ -25,6 +28,7 @@ class FindTest(duck_test.DuckTest):
     def __init__(self, args):
         super().__init__(args)
         args.hover += args.wait_max
+        self.duck_close_box = args.close_box
         self.want = None          # object asked for
         self.last_id = None       # id of the newest command seen
         self.pending = None       # (verb, name) to act on in the control loop
@@ -65,17 +69,22 @@ class FindTest(duck_test.DuckTest):
 
     def start_find(self, now, name):
         self.want = name
+        self.args.close_box = self.duck_close_box * CLOSE_SCALE[name]
         self.duck, self.duck_time = None, 0.0
         self.boxes.clear()
         self.searched = self.approached = self.approach_m = 0.0
         self.lost_since = None
-        self.set_task(now, "search", f"find {name}: searching to the left")
+        close = f"stops at {100 * self.args.close_box:.0f}% of the picture tall" if self.args.close_box > 0 else "stops on the page's close"
+        self.set_task(now, "search", f"find {name}: {close}, searching to the left")
 
 
 def make_parser():
     p = duck_test.make_parser()
     p.description = "Find mission: rise, hover, wait for Find on the YOLO page, search, face, creep, stop, come down."
     p.add_argument("--wait-max", type=float, default=15.0, help="longest wait for a command while hovering, s")
+    p.add_argument("--no-mask", dest="mask_duck", action="store_false", help="flow keeps points on the target")
+    # the settings of the best duck runs; --trim 0 0 turns the trim off
+    p.set_defaults(trim=[], approach_dist=1.5, approach_max=25.0, mask_duck=True)
     return p
 
 

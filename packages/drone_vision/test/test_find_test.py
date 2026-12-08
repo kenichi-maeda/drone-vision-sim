@@ -47,6 +47,13 @@ def test_another_object_ignores_the_duck(tmp_path):
     assert d.logged("full circle")
 
 
+def test_close_box_follows_the_object(tmp_path):
+    d = fly(tmp_path, commands=[(12.0, "103 find water bottle")], argv=["--wait-max", "5"], seconds=20)
+    assert d.node.args.close_box == 0.18 * 2.2 and d.logged("stops at 40% of the picture tall")
+    d = fly(tmp_path, commands=[(12.0, "104 find ball")], argv=["--wait-max", "5"], seconds=20)
+    assert abs(d.node.args.close_box - 0.18 * 0.8) < 1e-9
+
+
 def test_command_from_before_the_flight_is_ignored(tmp_path):
     d = fly(tmp_path, commands=[(0.5, "100 find rubber duck")], argv=["--wait-max", "5"])
     assert "search" not in d.tasks and d.logged("ignored: not hovering yet")
