@@ -10,6 +10,7 @@ control changes that have not flown, and why the camera went silent.
 What each file does is in [files.md](files.md). Earlier flights, trim, and
 the saved PX4 parameters are in [../real_drone.md](../real_drone.md). The
 velocity hold itself is in [../velocity_hold.md](../velocity_hold.md).
+To fly to an object picked on the YOLO page, see [find-mission.md](find-mission.md).
 
 Official bring-up, if the robot has never been set up, is the
 [Duckiedrone operation manual (ente)](https://docs.duckietown.com/ente/opmanual-dd24/intro.html).
