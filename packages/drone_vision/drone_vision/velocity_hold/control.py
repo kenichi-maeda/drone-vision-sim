@@ -1,5 +1,6 @@
 """LX PID (same as the Duckietown altitude LX) and the velocity hold built from it."""
 
+from math import atan2, cos, sin, tau
 from pathlib import Path
 
 import numpy as np
@@ -63,10 +64,11 @@ class VelocityHold:
     def step(self, vx, vy, dt, valid=True):
         """(roll, pitch) in rad for velocity (vx forward, vy left) in m/s.
 
-        Without a valid velocity it levels out and forgets its history.
+        Without a valid velocity the tilt is level for that sample. The
+        integral stays, so one dropout does not throw away the nose-up that
+        holds the forward creep.
         """
         if not valid:
-            self.reset()
             return 0.0, 0.0
         pitch = self.forward.step(-vx, dt)  # nose down speeds up forward
         roll = -self.left.step(-vy, dt)   # right side down speeds up to the right
@@ -75,3 +77,191 @@ class VelocityHold:
     def reset(self):
         self.forward.reset()
         self.left.reset()
+
+
+class BirdieAltitude:
+    """Altitude thrust for birdie. K and Kp come from z_pid_birdie.yaml.
+
+    The yaml derivative is not applied. The 2026-12-01 hops bounced because
+    thrust stepped down to 36 percent and then back to 50. A floor of 47
+    percent below 0.55 m made the next hop worse: the climb reached 0.60 m
+    before the floor dropped to 36 percent in one sample. This law uses one
+    floor, 42 percent, at every height, a small proportional gain, and the
+    same brake on a climb and on a fall. While the climb is calm, K walks
+    toward the height error. 34 percent is only the descent.
+    """
+
+    HOLD_M = 0.30
+    FLOOR = 0.42
+    CEILING = 0.50
+    BRAKE = 0.08
+    CLIMB_CAP = 1.5
+    SLEW_DOWN = 1.0
+    SLEW_UP = 1.0
+    ADAPT = 0.08
+    K_MIN = 0.44
+
+    def __init__(self, k, kp):
+        self.k0 = float(k)
+        self.kp = float(kp)
+        self.reset()
+
+    @classmethod
+    def from_yaml(cls, path):
+        g = yaml.safe_load(Path(path).read_text())
+        return cls(g["K"], g["Kp"])
+
+    def reset(self):
+        self.k = self.k0
+        self.cmd = None
+        self.prev = None
+
+    def step(self, height, dt):
+        """Thrust for the hold. height None keeps the takeoff thrust."""
+        floor = self.FLOOR
+        if height is None:
+            target = self.CEILING
+        else:
+            climb = 0.0 if self.prev is None or dt <= 0 else (height - self.prev) / dt
+            climb = max(-self.CLIMB_CAP, min(self.CLIMB_CAP, climb))
+            self.prev = height
+            if abs(climb) < 0.15 and dt > 0:
+                self.k += self.ADAPT * (self.HOLD_M - height) * dt
+                self.k = min(self.k0, max(self.K_MIN, self.k))
+            damping = -self.BRAKE * climb
+            target = self.k + self.kp * (self.HOLD_M - height) + damping
+            target = min(self.CEILING, max(floor, target))
+
+        if self.cmd is None:
+            self.cmd = self.CEILING if height is None else target
+        delta = target - self.cmd
+        limit = (self.SLEW_UP if delta >= 0.0 else self.SLEW_DOWN) * max(dt, 0.0)
+        if abs(delta) > limit:
+            delta = limit if delta > 0.0 else -limit
+        self.cmd = min(self.CEILING, max(floor, self.cmd + delta))
+        return self.cmd
+
+
+def wrap(angle):
+    """The same angle between -pi and pi."""
+    return atan2(sin(angle), cos(angle))
+
+
+class DuckMission:
+    """Birdie search: still hover, one slow circle, face the duck, creep in, land.
+
+    Decides heading and forward speed only. Thrust stays with BirdieAltitude,
+    and tilt stays with VelocityHold. Positive yaw rate turns left.
+    """
+
+    FLYING_M = 0.10
+    HOVER_S = 8.0
+    LOST_RESET_S = 1.0
+    DIP_S = 0.4
+    SCAN_RATE = 0.18
+    MAX_YAW_RATE = 0.18
+    YAW_GAIN = 0.8
+    FULL_TURN = tau
+    REBASE_RAD = 0.50
+    CENTER = 0.18
+    CENTER_S = 0.4
+    RETURN_STOP_RAD = 0.20
+    APPROACH_MPS = 0.15
+    DUCK_MAX_AGE_S = 0.8
+    MAX_DT = 0.2
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.phase = "hover"
+        self.reason = ""
+        self.credit = 0.0
+        self.lost = 0.0
+        self.yaw_cmd = None
+        self.prev_yaw = None
+        self.turned = 0.0
+        self.dwell = None
+        self.scan_done = False
+        self.best_error = None
+        self.best_heading = None
+        self.code, self.error = 0, 0.0
+
+    def step(self, dt, height, yaw, duck=None, duck_age=0.0):
+        """One tick. Returns (phase, yaw_cmd, yaw_rate, forward).
+
+        height is the filtered height in metres, or None. yaw is the IMU yaw.
+        duck is the nine detection fields, or None. duck_age is that sample's age.
+        yaw_cmd is None during the still hover, so the caller keeps its heading.
+        forward is the speed target in m/s. Phase "land" means descend now.
+        """
+        dt = min(max(dt, 0.0), self.MAX_DT)
+        self.code, self.error = 0, 0.0
+        if duck is not None and len(duck) >= 9 and duck_age <= self.DUCK_MAX_AGE_S:
+            self.code, self.error = int(round(duck[8])), float(duck[4])
+        if self.phase == "land":
+            return "land", self.yaw_cmd, 0.0, 0.0
+
+        airborne = height is not None and height > self.FLYING_M
+        self.lost = 0.0 if airborne else self.lost + dt
+
+        if self.yaw_cmd is None:
+            if airborne:
+                self.credit += dt
+            elif self.lost >= self.LOST_RESET_S:
+                self.credit = 0.0
+            if self.credit < self.HOVER_S:
+                return "hover", None, 0.0, 0.0
+            self.yaw_cmd = self.prev_yaw = yaw
+            self.turned = 0.0
+
+        self.turned += wrap(yaw - self.prev_yaw)
+        self.prev_yaw = yaw
+        if self.lost >= self.DIP_S:
+            self.dwell = None
+            return self._fly("pause", 0.0, 0.0, dt, yaw)
+
+        if self.code == 3:
+            return self._land("duck is close")
+        lock = self.code in (1, 2)
+        centered = lock and abs(self.error) <= self.CENTER
+        toward = max(-self.MAX_YAW_RATE, min(self.MAX_YAW_RATE, -self.error * self.YAW_GAIN))
+
+        if not self.scan_done:
+            if lock and (self.best_error is None or abs(self.error) < self.best_error):
+                self.best_error, self.best_heading = abs(self.error), yaw
+            if centered:
+                self.dwell = 0.0 if self.dwell is None else self.dwell + dt
+                if self.dwell < self.CENTER_S:
+                    return self._fly("center", toward, 0.0, dt, yaw)
+                self.scan_done = True
+            else:
+                self.dwell = None
+                if self.turned < self.FULL_TURN:
+                    return self._fly("circle", self.SCAN_RATE, 0.0, dt, yaw)
+                self.scan_done = True
+                if self.best_heading is None:
+                    return self._land("full circle and no duck")
+
+        if centered:
+            self.best_heading = yaw
+            return self._fly("approach", toward, self.APPROACH_MPS, dt, yaw)
+        if lock or self.code == 4:  # at the edge: still turn toward it to bring it back in
+            return self._fly("center", toward, 0.0, dt, yaw)
+        remain = wrap(self.best_heading - yaw)
+        if abs(remain) > self.RETURN_STOP_RAD:
+            rate = max(-self.MAX_YAW_RATE, min(self.MAX_YAW_RATE, remain * self.YAW_GAIN))
+            return self._fly("return", rate, 0.0, dt, yaw)
+        return self._fly("center", 0.0, 0.0, dt, yaw)
+
+    def _fly(self, phase, yaw_rate, forward, dt, yaw):
+        """Advance the open-loop heading. It restarts at the body only when far from it."""
+        self.phase = phase
+        self.yaw_cmd = wrap(self.yaw_cmd + yaw_rate * dt)
+        if abs(wrap(self.yaw_cmd - yaw)) > self.REBASE_RAD:
+            self.yaw_cmd = yaw
+        return phase, self.yaw_cmd, yaw_rate, forward
+
+    def _land(self, reason):
+        self.phase, self.reason = "land", reason
+        return "land", self.yaw_cmd, 0.0, 0.0

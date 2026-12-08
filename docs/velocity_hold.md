@@ -86,20 +86,26 @@ touching anything. It also settles which pitch sign leans forward:
 
 ### 3. Fly velocity hold (TA, goggles, props clear)
 
+Stop `scripts/birdie_flight.py` first. The two scripts both publish attitude, so they must not run together.
+
 `birdie fly` does not arm. After the pilot arms from Mission Control it:
 1. streams attitude and thrust;
 2. switches to OFFBOARD after 1.2 s;
-3. holds 0.5 m with the altitude PID for 8 s (no velocity hold, to see the drift);
-4. runs velocity hold for 20 s;
-5. lowers thrust to 0.34 until the pilot disarms.
+3. holds with the same altitude governor, and tilts against the camera velocity;
+4. after the height has stayed above 0.10 m for 8 seconds, turns once at 0.18 rad/s to find the rubber duck;
+5. faces the duck and creeps forward at 0.15 m/s, then lowers thrust to 0.34 when the duck is too close, when the full turn finds nothing, or at 120 seconds.
+
+The duck lock comes from the 8091 page on `/drone_vision/yolo_detection`. A sample older than 0.8 seconds is ignored. While the camera flow is missing, the tilt stays level for that sample and the velocity integral is kept. Only the altitude PID runs. After Space, the script stays running, returns to STABILIZED, and waits for another arm. It does not do that while the heartbeat status is 8.
 
 Limits:
 - thrust 0.34-0.50;
+- with no height reading, thrust stays at 50 percent, which is the thrust that lifted on birdie;
 - tilt at most 0.05 rad (about 3 deg);
-- velocity hold levels out for good if the speed stays above 0.6 m/s for 1 s.
+- velocity Ki is 0.03, so a steady creep builds a holding tilt and stops about 0.3 m from liftoff;
+- velocity hold levels out for good if the speed stays above 0.6 m/s for 1 s, except while a yaw rate is being commanded;
+- a single height jump larger than 0.40 m is ignored until it repeats.
 
 Space in Mission Control disarms. Do not stop the script with Ctrl-C in the air: losing setpoints in OFFBOARD
 triggers PX4's failsafe.
 
-The altitude gains for birdie (`z_pid_birdie.yaml`, hover thrust K 0.45) are a starting
-guess. Hover thrust depends a lot on the battery.
+The altitude gains for birdie are in `z_pid_birdie.yaml`. K is 0.50 and Kp is 0.06. The hold aims at 0.30 m. Thrust stays between 42 and 50 percent at every height. The brake is 0.08 on a climb and on a fall, and the command slews at 1.0 per second. K stays 0.50 when the height is missing, and walks down toward 0.44 while a calm hover is above 0.30 m. 34 percent is only the descent.

@@ -1,0 +1,6 @@
+version: 1.0
+# Fixed overhead camera, about 8 m above the spawn and the duckie, looking almost straight down.
+cameramen:
+  map_0/overhead_0:
+    configuration: DC21
+    color: ~
